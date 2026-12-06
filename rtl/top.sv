@@ -745,6 +745,7 @@ module Atari7800 #(
 		.oe           (riot_DB_oe),
 		// The chip decodes its own ORA read; the trackball steps on it.
 		.PA_read      (PAread),
+		.ss_freeze    (ss_paused),
 		.ss_wr        (ss_bus_wr),
 		.ss_index     (ss_bus_index),
 		.ss_din       (ss_bus_din),

@@ -45,6 +45,7 @@ module M6532
 	output       PA_read,   // A selected read of ORA is happening now
 
 	// Savestate bus (uses SS_RIOT_0=6, SS_RIOT_1=7) + Port B RAM access
+	input  logic        ss_freeze,
 	input  logic        ss_wr,
 	input  logic  [5:0] ss_index,
 	input  logic [63:0] ss_din,
@@ -165,40 +166,40 @@ assign PA_read = drive && RS_n && ~addr[2] && ~|addr[1:0];
 assign d_out = ram_read_r ? ram_q : d_out_reg;
 
 always_ff @(posedge clk) begin
-	// A selected RAM read this cycle puts the wrapper's answer on the bus next
-	// cycle; capturing it as well keeps it there once the selection goes away.
-	ram_read_r <= res_n && (CS1 & ~CS2_n) && RW_n && ~RS_n;
-	if (ram_read_r)
-		d_out_reg <= ram_q;
-
-	if ((CS1 & ~CS2_n) && RW_n && RS_n) begin
-		if (~addr[2]) begin // Address registers
-			case(addr[1:0])
-				2'b01: d_out_reg <= dir_a; // DDRA
-				2'b11: d_out_reg <= dir_b; // DDRB
-				2'b00: d_out_reg <= (PA_in & PA_out); // Input A, always the pin
-				// Port B is the exception: a bit set to output reads its own
-				// output register back, so an outside low cannot mask a
-				// driven high. DDRB=$01, ORB=$01, PB pins $FE reads $FF.
-				2'b10: d_out_reg <= (dir_b & out_b) | (~dir_b & PB_in);
-			endcase
-		end else begin // Timer & Interrupts
-			// The counter takes its new value at the end of this cycle and
-			// the bus already carries it: write 52 at /8, and the first
-			// read after that is 51, not 52.
-			if (~addr[0])
-				d_out_reg <= tick_inc ? timer - 8'd1 : timer;
-			else
-				d_out_reg <= {interrupt[7] | timer_wrap, interrupt[6] | pa7_edge, 6'd0};
-		end
-	end
-	if (~res_n) begin
-		d_out_reg <= 8'hFF;
-		ram_read_r <= 1'b0;
-	end
 	if (ss_wr_1) begin
 		d_out_reg  <= ss_din[7:0];
 		ram_read_r <= ss_din[9];
+	end else if (~res_n) begin
+		d_out_reg <= 8'hFF;
+		ram_read_r <= 1'b0;
+	end else if (!ss_freeze) begin
+		// A selected RAM read this cycle puts the wrapper's answer on the bus next
+		// cycle; capturing it as well keeps it there once the selection goes away.
+		ram_read_r <= res_n && (CS1 & ~CS2_n) && RW_n && ~RS_n;
+		if (ram_read_r)
+			d_out_reg <= ram_q;
+
+		if ((CS1 & ~CS2_n) && RW_n && RS_n) begin
+			if (~addr[2]) begin // Address registers
+				case(addr[1:0])
+					2'b01: d_out_reg <= dir_a; // DDRA
+					2'b11: d_out_reg <= dir_b; // DDRB
+					2'b00: d_out_reg <= (PA_in & PA_out); // Input A, always the pin
+					// Port B is the exception: a bit set to output reads its own
+					// output register back, so an outside low cannot mask a
+					// driven high. DDRB=$01, ORB=$01, PB pins $FE reads $FF.
+					2'b10: d_out_reg <= (dir_b & out_b) | (~dir_b & PB_in);
+				endcase
+			end else begin // Timer & Interrupts
+				// The counter takes its new value at the end of this cycle and
+				// the bus already carries it: write 52 at /8, and the first
+				// read after that is 51, not 52.
+				if (~addr[0])
+					d_out_reg <= tick_inc ? timer - 8'd1 : timer;
+				else
+					d_out_reg <= {interrupt[7] | timer_wrap, interrupt[6] | pa7_edge, 6'd0};
+			end
+		end
 	end
 end
 

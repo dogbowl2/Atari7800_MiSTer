@@ -272,6 +272,7 @@ public:
 	}
 
 	int do_save(uint8_t slot, bool inc_hdr) {
+		while (dut.ss_busy) step_sys();
 		dut.ss_slot = slot;
 		dut.ss_increase_hdr = inc_hdr ? 1 : 0;
 		dut.ss_save_req = 1;
@@ -281,10 +282,13 @@ public:
 			step_sys();
 			if (dut.ss_save_done) return i;
 		}
+		std::fprintf(stderr, "  [DEBUG] do_save timeout: ss_busy=%d ss_allow=%d tia_en=%d\n",
+			dut.ss_busy, dut.ss_allow, dut.tia_en);
 		return -1;
 	}
 
 	int do_load(uint8_t slot, bool &got_err) {
+		while (dut.ss_busy) step_sys();
 		got_err = false;
 		dut.ss_slot = slot;
 		dut.ss_load_req = 1;
@@ -298,6 +302,8 @@ public:
 				return i;
 			}
 		}
+		std::fprintf(stderr, "  [DEBUG] do_load timeout: ss_busy=%d ss_allow=%d tia_en=%d\n",
+			dut.ss_busy, dut.ss_allow, dut.tia_en);
 		return -1;
 	}
 };
