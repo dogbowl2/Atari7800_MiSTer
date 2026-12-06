@@ -1,3 +1,4 @@
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/ss_pkg.sv
 set_global_assignment -name QIP_FILE rtl/6502/mos6502.qip
 set_global_assignment -name QIP_FILE rtl/Pokey/Pokey.qip
 set_global_assignment -name QIP_FILE rtl/Minnie/Minnie.qip
@@ -48,6 +49,8 @@ set_global_assignment -name SYSTEMVERILOG_FILE rtl/bupchip_memory.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/bupchip_asset_ddr.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/bupchip_subsystem.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/RIOT/M6532.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/savestates_2600.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/savestate_ui.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/top.sv
 set_global_assignment -name SYSTEMVERILOG_FILE Atari7800.sv
 set_global_assignment -name SDC_FILE Atari7800.sdc

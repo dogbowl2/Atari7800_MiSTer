@@ -42,7 +42,18 @@ module M6532
 	input  [7:0] PB_in,     // if not altered by a peripheral, in order for
 	output [7:0] PB_out,    // the chip to read properly!
 	output [7:0] oe,        // Which of D7:D0 the chip is actually driving
-	output       PA_read    // A selected read of ORA is happening now
+	output       PA_read,   // A selected read of ORA is happening now
+
+	// Savestate bus (uses SS_RIOT_0=6, SS_RIOT_1=7) + Port B RAM access
+	input  logic        ss_wr,
+	input  logic  [5:0] ss_index,
+	input  logic [63:0] ss_din,
+	output logic [63:0] ss_dout,
+	input  logic        ss_ram_en,
+	input  logic        ss_ram_wr,
+	input  logic  [6:0] ss_ram_addr,
+	input  logic  [7:0] ss_ram_wdata,
+	output logic  [7:0] ss_ram_rdata
 );
 
 reg [7:0] out_a, out_b, data;
@@ -94,11 +105,22 @@ cache_ram_dp #(.ADDR_WIDTH(7), .DATA_WIDTH(8)) riot_ram
 	.wren_a_i  (ram_cpu_wr),
 	.wdata_a_i (d_in),
 	.q_a_o     (ram_q),
-	.addr_b_i  (init_addr),
-	.wren_b_i  (ram_init),
-	.wdata_b_i (ram_init_d),
-	.q_b_o     ()
+	.addr_b_i  (ram_init ? init_addr : ss_ram_addr),
+	.wren_b_i  (ram_init ? 1'b1      : (ss_ram_en && ss_ram_wr)),
+	.wdata_b_i (ram_init ? ram_init_d : ss_ram_wdata),
+	.q_b_o     (ss_ram_rdata)
 );
+
+wire ss_wr_0 = ss_wr && (ss_index == 6'd6);
+wire ss_wr_1 = ss_wr && (ss_index == 6'd7);
+
+always_comb begin
+	case (ss_index)
+		6'd6:    ss_dout = {out_a, out_b, dir_a, dir_b, interrupt, timer, prescaler, incr, rollover, irq_en, edge_detect};
+		6'd7:    ss_dout = {54'd0, ram_read_r, old_pa7, d_out_reg};
+		default: ss_dout = 64'd0;
+	endcase
+end
 
 // IRQ is open drain on the part: it pulls the line low and otherwise releases
 // it to an external pull up. IRQ_n is the resolved level for internal use.
@@ -172,6 +194,10 @@ always_ff @(posedge clk) begin
 	if (~res_n) begin
 		d_out_reg <= 8'hFF;
 		ram_read_r <= 1'b0;
+	end
+	if (ss_wr_1) begin
+		d_out_reg  <= ss_din[7:0];
+		ram_read_r <= ss_din[9];
 	end
 end
 
@@ -249,6 +275,13 @@ always_ff @(posedge clk) begin
 		old_pa7 <= pa7;
 		if (pa7_edge)
 			interrupt[6] <= 1;
+	end
+
+	if (ss_wr_0) begin
+		{out_a, out_b, dir_a, dir_b, interrupt, timer, prescaler, incr, rollover, irq_en, edge_detect} <= ss_din;
+	end
+	if (ss_wr_1) begin
+		old_pa7 <= ss_din[8];
 	end
 end
 

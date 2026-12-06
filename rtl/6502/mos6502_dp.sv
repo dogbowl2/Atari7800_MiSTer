@@ -59,7 +59,18 @@ module mos6502_dp
 	                                 // control logic decides page crossings
 	                                 // during phase 2, when the latched copy
 	                                 // is still last cycle's.
-	output logic [7:0] pcl, pch
+	output logic [7:0] pcl, pch,
+
+	// Savestate interface
+	input  logic        ss_wr_0,
+	input  logic        ss_wr_1,
+	input  logic        ss_wr_2,
+	input  logic [63:0] ss_din_0,
+	input  logic [63:0] ss_din_1,
+	input  logic [10:0] ss_din_2,
+	output logic [63:0] ss_dout_0,
+	output logic [63:0] ss_dout_1,
+	output logic [10:0] ss_dout_2
 );
 
 	// ---- registers ---------------------------------------------------------
@@ -199,6 +210,13 @@ module mos6502_dp
 
 	// ---- phase 1 loads -----------------------------------------------------
 	always_ff @(posedge clk_sys) begin
+		if (ss_wr_0) begin
+			{a, x, y, s_in, s_out, pcl, pch, p_n, p_v, p_d, p_i, p_z, p_c, acr, avr} <= ss_din_0;
+		end else if (ss_wr_1) begin
+			{pcls, pchs, abl, abh, dor, dl, ai, bi} <= ss_din_1;
+		end else if (ss_wr_2) begin
+			{add, hc_held, arr_lo_q, arr_hi_q} <= ss_din_2;
+		end else begin
 		if (phi1_en) begin
 			if (c.sb_x)  x <= sb;
 			if (c.sb_y)  y <= sb;
@@ -312,7 +330,12 @@ module mos6502_dp
 			// write a new S from SB at the same time.
 			s_out <= c.s_s ? s_out : s_in;
 		end
+		end
 	end
+
+	assign ss_dout_0 = {a, x, y, s_in, s_out, pcl, pch, p_n, p_v, p_d, p_i, p_z, p_c, acr, avr};
+	assign ss_dout_1 = {pcls, pchs, abl, abh, dor, dl, ai, bi};
+	assign ss_dout_2 = {add, hc_held, arr_lo_q, arr_hi_q};
 
 	assign acr_now  = alu_acr;
 	assign s        = s_out;

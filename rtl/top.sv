@@ -144,7 +144,20 @@ module Atari7800 #(
 	input              pal_wr,
 	input [7:0]        pal_data,
 	input              blend,
-	output [3:0]       i_read
+	output [3:0]       i_read,
+
+	// Savestate / Rewind control interface (clk_sys)
+	input  logic        ss_save_req,
+	input  logic        ss_load_req,
+	input  logic  [1:0] ss_slot,
+	input  logic        ss_increase_hdr,
+	input  logic        ss_is_rewind,
+	input  logic [28:0] ss_ext_base_word,
+	output logic        ss_allow,
+	output logic        ss_busy,
+	output logic        ss_save_done,
+	output logic        ss_load_done,
+	output logic        ss_load_err
 );
 
 	/////////////
@@ -216,6 +229,56 @@ module Atari7800 #(
 	logic [7:0]     cartram_data_bram;
 	logic           arm_call_stall;
 
+	// Savestate bus & pause signals (clk_sys)
+	logic        ss_pause_req, ss_paused;
+	logic [18:0] ss_wait_cnt;
+	logic        ss_bus_wr;
+	logic  [5:0] ss_bus_index;
+	logic [63:0] ss_bus_din;
+	logic [63:0] ss_dout_top, ss_dout_cpu, ss_dout_riot, ss_dout_tia, ss_dout_cart26;
+	wire  [63:0] ss_bus_dout = ss_dout_top | ss_dout_cpu | ss_dout_riot | ss_dout_tia | ss_dout_cart26;
+	logic        ss_riot_ram_en, ss_riot_ram_wr;
+	logic  [6:0] ss_riot_ram_addr;
+	logic  [7:0] ss_riot_ram_wdata, ss_riot_ram_rdata;
+	logic        ss_cram_en, ss_cram_wr;
+	logic [16:0] ss_cram_addr;
+	logic  [7:0] ss_cram_wdata;
+	logic        cart26_ss_supported;
+	logic [12:0] cart26_ss_cram_qwords;
+	logic  [6:0] ctrl_ss_out;
+	logic  [5:0] phase_ss_out;
+	logic [14:0] maria_clk_ss_out;
+	logic        ss_ddr_req, ss_ddr_rnw, ss_ddr_ack, ss_ddr_rvalid, ss_ddr_timeout;
+	logic [28:0] ss_ddr_addr;
+	logic [63:0] ss_ddr_din, ss_ddr_dout;
+	logic  [7:0] ss_ddr_be, ss_ddr_len;
+
+	wire ss_wr_top = ss_bus_wr && (ss_bus_index == 6'd0);
+	assign ss_dout_top = (ss_bus_index == 6'd0) ?
+		{11'd0, maria_clk_ss_out, phase_ss_out, ctrl_ss_out, tia_RDY_seen_high, last_address, open_bus} : 64'd0;
+
+	// Savestates enabled in 2600 mode when not in reset/loading and mapper is supported
+	assign ss_allow = tia_en && cart26_ss_supported && !effective_reset && !loading && (ctrl_writes == 2'd2);
+
+	wire pause_eff = pause || ss_paused;
+
+	// Engage ss_paused synchronously on a clean pclk1 boundary (preferring VBlank, with 2-frame timeout)
+	always_ff @(posedge clk_sys) begin
+		if (effective_reset || !ss_pause_req) begin
+			ss_paused   <= 1'b0;
+			ss_wait_cnt <= 19'd0;
+		end else if (!ss_paused) begin
+			if (pause) begin
+				ss_paused <= 1'b1;
+			end else begin
+				if (!(&ss_wait_cnt))
+					ss_wait_cnt <= ss_wait_cnt + 19'd1;
+				if (pclk1 && (tia_vblank || &ss_wait_cnt))
+					ss_paused <= 1'b1;
+			end
+		end
+	end
+
 	wire tia_clock_after_reset = cpu_driver && bypass_bios && tia_mode;
 	wire effective_reset = reset | reset_hold;
 	// SALLY must receive real clock enables to recognize reset. MARIA remains
@@ -259,12 +322,16 @@ module Atari7800 #(
 	// In 2600 mode SHB and the CPU phase can collapse onto one clk_sys tick.
 	// Require release to survive a phase-1 sample; assertion stays immediate.
 	always_ff @(posedge clk_sys) begin
-		if (effective_reset)
-			tia_RDY_seen_high <= 1'b1;
-		else if (!tia_RDY)
-			tia_RDY_seen_high <= 1'b0;
-		else if (pclk1)
-			tia_RDY_seen_high <= 1'b1;
+		if (ss_wr_top)
+			tia_RDY_seen_high <= ss_bus_din[24];
+		else if (!ss_paused) begin
+			if (effective_reset)
+				tia_RDY_seen_high <= 1'b1;
+			else if (!tia_RDY)
+				tia_RDY_seen_high <= 1'b0;
+			else if (pclk1)
+				tia_RDY_seen_high <= 1'b1;
+		end
 	end
 	// On a Harmony/Melody the ARM is the cartridge, so while a mapper call
 	// runs the 6507 makes no forward progress; Stella models the same thing
@@ -299,7 +366,7 @@ module Atari7800 #(
 	assign RDY = maria_RDY && tia_RDY && (~tia_en || tia_RDY_seen_high) &&
 		!arm_call_stall;
 	assign cpu_halt_n = (ctrl_writes == 2'd2) ? halt_n : 1'b1;
-	assign cart_read = tia_en ? (pause ? ~|pause_clock : read_2600) : ((pause ? pause_clock[0] : (cart_read_flag & mclk1)));
+	assign cart_read = tia_en ? (pause_eff ? ~|pause_clock : read_2600) : ((pause_eff ? pause_clock[0] : (cart_read_flag & mclk1)));
 	assign cart_addr_out = tia_en ? cart_2600_addr_out : cart_7800_addr_out;
 	assign cart_DB_out = tia_en ? cart_2600_DB_out : cart_7800_DB_out;
 	assign cart_DB_oe = tia_en ? cart_2600_DB_oe : cart_7800_DB_oe;
@@ -317,9 +384,14 @@ module Atari7800 #(
 	wire [7:0] DB = cpu_DB_oe ? physical_write_DB : read_DB;
 
 	always_ff @(posedge clk_sys) begin
-		pause_clock <= pause ? pause_clock + 1'd1 : {1'b0, mclk1};
-		open_bus <= DB;
-		last_address <= AB;
+		pause_clock <= pause_eff ? pause_clock + 1'd1 : {1'b0, mclk1};
+		if (ss_wr_top) begin
+			open_bus     <= ss_bus_din[7:0];
+			last_address <= ss_bus_din[23:8];
+		end else if (!ss_paused) begin
+			open_bus <= DB;
+			last_address <= AB;
+		end
 	end
 
 	wire cs_cart = ~|{cs_ram0, cs_ram1, cs_tia, cs_riot, cs_maria};
@@ -374,7 +446,11 @@ module Atari7800 #(
 		.active_tia     (phase_source_tia),
 		.edge_source_tia(phase_edge_source_tia),
 		.source_stable  (phase_source_stable),
-		.phase_valid    (phase_valid)
+		.phase_valid    (phase_valid),
+		.ss_freeze      (ss_paused),
+		.ss_wr          (ss_wr_top),
+		.ss_in          (ss_bus_din[37:32]),
+		.ss_out         (phase_ss_out)
 	);
 
 	assign dout = write_DB;
@@ -390,7 +466,7 @@ module Atari7800 #(
 		.data           (loading ? clearval : write_DB),
 		.wren           ((~RW & cs_ram0 & pclk0) || loading),
 		.q              (ram0_DB_out),
-		.cs             (~pause)
+		.cs             (~pause_eff)
 	);
 
 	spram #(.addr_width(11), .mem_name("RAM1")) ram1
@@ -400,7 +476,7 @@ module Atari7800 #(
 		.data           (loading ? clearval : write_DB),
 		.wren           ((~RW & cs_ram1 & pclk0) || loading),
 		.q              (ram1_DB_out),
-		.cs             (~pause)
+		.cs             (~pause_eff)
 	);
 
 	// MARIA
@@ -409,7 +485,7 @@ module Atari7800 #(
 	logic [3:0] maria_luma, maria_chroma;
 
 	maria maria_inst(
-		.ce             (~pause || effective_reset),
+		.ce             (~pause_eff || effective_reset),
 		.mclk0          (mclk0),
 		.mclk1          (mclk1),
 		.tia_clk_x2     (tia_clk_x2),
@@ -442,7 +518,10 @@ module Atari7800 #(
 		.vblank         (maria_vblank),
 		.vblank_ex      (maria_vblank_ex),
 		.hsync          (maria_hsync),
-		.hblank         (maria_hblank)
+		.hblank         (maria_hblank),
+		.ss_clk_wr      (ss_wr_top),
+		.ss_clk_in      (ss_bus_din[52:38]),
+		.ss_clk_out     (maria_clk_ss_out)
 	);
 
 	logic tia_vblank, tia_vsync, tia_hblank, tia_blank_n;
@@ -496,7 +575,12 @@ module Atari7800 #(
 		.is_pal         (tia_pal),
 		.stabilize      (tia_stab),
 		.is_f1          (tia_f1),
-		.paddle_read    (i_read)
+		.paddle_read    (i_read),
+		.ss_freeze      (ss_paused),
+		.ss_wr          (ss_bus_wr),
+		.ss_index       (ss_bus_index),
+		.ss_din         (ss_bus_din),
+		.ss_dout        (ss_dout_tia)
 	);
 
 	// One output stage for both chips, which is what the board has: its ladder
@@ -552,7 +636,7 @@ module Atari7800 #(
 		.tia_hsync      (tia_hsync),
 		.tia_vsync      (tia_vsync),
 		.tia_pix_ce     (tia_pix_ce),
-		.pause          (pause),
+		.pause          (pause_eff),
 		.is_maria       (maria_en),
 		.pal_temp       (pal_temp),
 		.pal_load       (pal_load),
@@ -659,7 +743,16 @@ module Atari7800 #(
 		.PB_out       (PBout),
 		.oe           (riot_DB_oe),
 		// The chip decodes its own ORA read; the trackball steps on it.
-		.PA_read      (PAread)
+		.PA_read      (PAread),
+		.ss_wr        (ss_bus_wr),
+		.ss_index     (ss_bus_index),
+		.ss_din       (ss_bus_din),
+		.ss_dout      (ss_dout_riot),
+		.ss_ram_en    (ss_riot_ram_en),
+		.ss_ram_wr    (ss_riot_ram_wr),
+		.ss_ram_addr  (ss_riot_ram_addr),
+		.ss_ram_wdata (ss_riot_ram_wdata),
+		.ss_ram_rdata (ss_riot_ram_rdata)
 	);
 
 	M6502C cpu_inst
@@ -681,7 +774,11 @@ module Atari7800 #(
 		.NMI_n        (NMI_n),
 		.RDY          (RDY),
 		.halt_n       (cpu_halt_n),
-		.is_halted    (cpu_released)
+		.is_halted    (cpu_released),
+		.ss_wr        (ss_bus_wr),
+		.ss_index     (ss_bus_index),
+		.ss_din       (ss_bus_din),
+		.ss_dout      (ss_dout_cpu)
 	);
 
 
@@ -699,7 +796,11 @@ module Atari7800 #(
 		.bios_en_out  (bios_en_b),
 		.tia_en_out   (tia_en),
 		.writes       (ctrl_writes),
-		.tia_mode     (tia_mode)
+		.tia_mode     (tia_mode),
+		.ss_freeze    (ss_paused),
+		.ss_wr        (ss_wr_top),
+		.ss_in        (ss_bus_din[31:25]),
+		.ss_out       (ctrl_ss_out)
 	);
 
 	assign cartram_wr = mapper_init_busy ? cartram_wr26 :
@@ -839,8 +940,65 @@ module Atari7800 #(
 		.ch2_ack          (bup_ddr_ack),
 		.ch2_dout         (bup_ddr_dout),
 		.ch2_rvalid       (bup_ddr_rvalid),
+		.ch3_addr         (ss_ddr_addr),
+		.ch3_din          (ss_ddr_din),
+		.ch3_be           (ss_ddr_be),
+		.ch3_len          (ss_ddr_len),
+		.ch3_req          (ss_ddr_req),
+		.ch3_rnw          (ss_ddr_rnw),
+		.ch3_ack          (ss_ddr_ack),
+		.ch3_dout         (ss_ddr_dout),
+		.ch3_rvalid       (ss_ddr_rvalid),
 		.ch1_timeout      (arm_ddr_timeout),
-		.ch2_timeout      (bup_ddr_timeout)
+		.ch2_timeout      (bup_ddr_timeout),
+		.ch3_timeout      (ss_ddr_timeout)
+	);
+
+	savestates_2600 savestates_2600_inst (
+		.clk_sys          (clk_sys),
+		.reset            (effective_reset),
+		.clk_arm          (clk_arm),
+		.reset_arm        (arm_reset),
+		.allow_ss         (ss_allow),
+		.save_req         (ss_save_req),
+		.load_req         (ss_load_req),
+		.slot             (ss_slot),
+		.increase_header  (ss_increase_hdr),
+		.is_rewind        (ss_is_rewind),
+		.ext_base_word    (ss_ext_base_word),
+		.mapper           (|mapper ? mapper : force_bs),
+		.sc               (sc),
+		.cartram_qwords   (cart26_ss_cram_qwords),
+		.ss_pause_req     (ss_pause_req),
+		.ss_paused        (ss_paused),
+		.ss_bus_wr        (ss_bus_wr),
+		.ss_bus_index     (ss_bus_index),
+		.ss_bus_din       (ss_bus_din),
+		.ss_bus_dout      (ss_bus_dout),
+		.riot_ram_en      (ss_riot_ram_en),
+		.riot_ram_wr      (ss_riot_ram_wr),
+		.riot_ram_addr    (ss_riot_ram_addr),
+		.riot_ram_wdata   (ss_riot_ram_wdata),
+		.riot_ram_rdata   (ss_riot_ram_rdata),
+		.cram_en          (ss_cram_en),
+		.cram_wr          (ss_cram_wr),
+		.cram_addr        (ss_cram_addr),
+		.cram_wdata       (ss_cram_wdata),
+		.cram_rdata       (cartram_data_tdp),
+		.busy             (ss_busy),
+		.save_done        (ss_save_done),
+		.load_done        (ss_load_done),
+		.load_err         (ss_load_err),
+		.ddr_addr         (ss_ddr_addr),
+		.ddr_din          (ss_ddr_din),
+		.ddr_be           (ss_ddr_be),
+		.ddr_len          (ss_ddr_len),
+		.ddr_req          (ss_ddr_req),
+		.ddr_rnw          (ss_ddr_rnw),
+		.ddr_ack          (ss_ddr_ack),
+		.ddr_dout         (ss_ddr_dout),
+		.ddr_rvalid       (ss_ddr_rvalid),
+		.ddr_timeout      (ss_ddr_timeout)
 	);
 
 `ifndef EXTERNAL_CARTRAM
@@ -851,10 +1009,10 @@ module Atari7800 #(
 	cart_ram_tdp cart_ram
 	(
 		.clk_sys,
-		.mapper_en    (mapper_init_busy ? (cartram_wr || cartram_rd) : !pause),
-		.mapper_write (cartram_wr),
-		.mapper_addr  (cartram_addr[16:0]),
-		.mapper_wdata (cartram_wrdata),
+		.mapper_en    (ss_paused ? ss_cram_en    : (mapper_init_busy ? (cartram_wr || cartram_rd) : !pause)),
+		.mapper_write (ss_paused ? ss_cram_wr    : cartram_wr),
+		.mapper_addr  (ss_paused ? ss_cram_addr  : cartram_addr[16:0]),
+		.mapper_wdata (ss_paused ? ss_cram_wdata : cartram_wrdata),
 		.mapper_rdata (cartram_data_tdp),
 		.clk_arm,
 		.arm_en       (arm_ram_en),
@@ -866,8 +1024,9 @@ module Atari7800 #(
 		.arm_accepted (arm_ram_accepted),
 		.mapper_word_rdata(cartram_word_data_tdp)
 	);
-	assign cartram_data_bram = pause ? 8'hFF : cartram_data_tdp;
+	assign cartram_data_bram = pause_eff ? 8'hFF : cartram_data_tdp;
 `else
+	wire [7:0] cartram_data_tdp = cartram_data;
 	assign cartram_data_bram = cartram_data;
 	assign arm_ram_rdata = 32'b0;
 	assign arm_ram_accepted = 1'b0;
@@ -1109,7 +1268,14 @@ module Atari7800 #(
 		.oe             (cart_2600_DB_oe),
 		.tape_in        (tape_in),
 		.tape_audio     (tape_audio),
-		.fix_sc_cs      (fix_sc_cs)
+		.fix_sc_cs      (fix_sc_cs),
+		.ss_freeze      (ss_paused),
+		.ss_wr          (ss_bus_wr),
+		.ss_index       (ss_bus_index),
+		.ss_din         (ss_bus_din),
+		.ss_dout        (ss_dout_cart26),
+		.ss_supported   (cart26_ss_supported),
+		.ss_cartram_qwords(cart26_ss_cram_qwords)
 	);
 
 endmodule
@@ -1130,7 +1296,11 @@ module cpu_phase_controller
 	output logic active_tia,
 	output logic edge_source_tia,
 	output logic source_stable,
-	output logic phase_valid
+	output logic phase_valid,
+	input  logic       ss_freeze,
+	input  logic       ss_wr,
+	input  logic [5:0] ss_in,
+	output logic [5:0] ss_out
 );
 
 	typedef enum logic [1:0] {
@@ -1158,6 +1328,7 @@ module cpu_phase_controller
 		(phi2 && target_phi2);
 
 	assign source_stable = state == RUN;
+	assign ss_out = {state, target_tia, last_phase2, active_tia, phase_valid};
 
 	always_comb begin
 		phi1 = 1'b0;
@@ -1191,6 +1362,9 @@ module cpu_phase_controller
 	end
 
 	always_ff @(posedge clk_sys) begin
+		if (ss_wr) begin
+			{state, target_tia, last_phase2, active_tia, phase_valid} <= ss_in;
+		end else if (!ss_freeze) begin
 		if (phi1) begin
 			last_phase2 <= 1'b0;
 			phase_valid <= 1'b1;
@@ -1232,6 +1406,7 @@ module cpu_phase_controller
 				end
 			end
 		endcase
+		end
 	end
 
 endmodule
@@ -1251,33 +1426,43 @@ module ctrl_reg
 	output logic       maria_en_out,
 	output logic       bios_en_out,
 	output logic       tia_en_out,
-	output logic [1:0] writes
+	output logic [1:0] writes,
+	input  logic       ss_freeze,
+	input  logic       ss_wr,
+	input  logic [6:0] ss_in,
+	output logic [6:0] ss_out
 );
 
+	reg wrote_once;
+	assign ss_out = {lock_out, maria_en_out, bios_en_out, tia_en_out, wrote_once, writes};
+
 	always_ff @(posedge clk) begin
-		reg wrote_once;
-		if (rst) begin
-			lock_out <= 0;
-			maria_en_out <= 0;
-			bios_en_out <= 0;
-			tia_en_out <= 0;
-			wrote_once <= 0;
-			writes <= 0;
-		end else if (bypass_bios && ~wrote_once) begin
-			lock_out <= tia_mode ? 1'd1 : 1'd0;
-			maria_en_out <= tia_mode ? 1'd0 : 1'd1;
-			bios_en_out <= 1;
-			wrote_once <= 1;
-			tia_en_out <= tia_mode ? 1'd1 : 1'd0;
-			writes <= 2'd2;
-		end else if (~latch_b && cs && pclk0) begin
-			wrote_once <= 1;
-			lock_out <= d_in[0];
-			maria_en_out <= d_in[1];
-			bios_en_out <= d_in[2];
-			tia_en_out <= d_in[3];
-			if (writes < 2'd2)
-				writes <= writes + 1'b1;
+		if (ss_wr) begin
+			{lock_out, maria_en_out, bios_en_out, tia_en_out, wrote_once, writes} <= ss_in;
+		end else if (!ss_freeze) begin
+			if (rst) begin
+				lock_out <= 0;
+				maria_en_out <= 0;
+				bios_en_out <= 0;
+				tia_en_out <= 0;
+				wrote_once <= 0;
+				writes <= 0;
+			end else if (bypass_bios && ~wrote_once) begin
+				lock_out <= tia_mode ? 1'd1 : 1'd0;
+				maria_en_out <= tia_mode ? 1'd0 : 1'd1;
+				bios_en_out <= 1;
+				wrote_once <= 1;
+				tia_en_out <= tia_mode ? 1'd1 : 1'd0;
+				writes <= 2'd2;
+			end else if (~latch_b && cs && pclk0) begin
+				wrote_once <= 1;
+				lock_out <= d_in[0];
+				maria_en_out <= d_in[1];
+				bios_en_out <= d_in[2];
+				tia_en_out <= d_in[3];
+				if (writes < 2'd2)
+					writes <= writes + 1'b1;
+			end
 		end
 	end
 endmodule
@@ -1301,7 +1486,11 @@ module M6502C
 	output        RD,        // read enable
 	output        AB_OE,     // 0 while halted: A0-A15 released
 	output        RW_OE,     // 0 while halted: R/W released
-	output logic  is_halted  // This is used to indicate that sally has released the bus
+	output logic  is_halted, // This is used to indicate that sally has released the bus
+	input  logic        ss_wr,
+	input  logic  [5:0] ss_index,
+	input  logic [63:0] ss_din,
+	output logic [63:0] ss_dout
 );
 
 	// The source controller removes MARIA restart and source-handoff hazards.
@@ -1310,9 +1499,11 @@ module M6502C
 	logic in_phase2 = 1'b0;
 	wire  phi1_en = pclk1 & ~in_phase2;
 	wire  phi2_en = pclk0 &  in_phase2;
+	wire  ss_wr_cpu2 = ss_wr && (ss_index == 6'd3);
 
 	always_ff @(posedge clk_sys) begin
-		if      (phi1_en) in_phase2 <= 1'b1;
+		if (ss_wr_cpu2)   in_phase2 <= ss_din[59];
+		else if (phi1_en) in_phase2 <= 1'b1;
 		else if (phi2_en) in_phase2 <= 1'b0;
 	end
 
@@ -1323,6 +1514,9 @@ module M6502C
 	// running while MARIA owns the bus.
 	assign phi1_ce = phi1_en;
 	assign phi2_ce = phi2_en;
+
+	logic [63:0] sally_ss_dout;
+	assign ss_dout = (ss_index == 6'd3) ? {4'd0, in_phase2, sally_ss_dout[58:0]} : sally_ss_dout;
 
 	// SALLY carries the halt handshake itself: the two phase-2 flip-flops that
 	// release the bus, and the stall into the core's own RDY. The wrapper is
@@ -1353,7 +1547,12 @@ module M6502C
 		.jammed   (),
 
 		.dbg_a (), .dbg_x (), .dbg_y (), .dbg_s (),
-		.dbg_p (), .dbg_ir(), .dbg_pc()
+		.dbg_p (), .dbg_ir(), .dbg_pc(),
+
+		.ss_wr    (ss_wr),
+		.ss_index (ss_index),
+		.ss_din   (ss_din),
+		.ss_dout  (sally_ss_dout)
 	);
 
 endmodule: M6502C

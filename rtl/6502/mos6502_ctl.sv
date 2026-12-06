@@ -91,7 +91,18 @@ module mos6502_ctl
 	// Bits 0-5 T0/T1X/T2..T5, 6-7 the two extension latches, then
 	// t_zero, end_x, res_p and the prefetch gate - the terms that decide them.
 	output logic [15:0] dbg_tg,
-	output logic       dbg_take_int
+	output logic       dbg_take_int,
+
+	// Savestate interface
+	input  logic        ss_wr_misc,
+	input  logic        ss_wr_c0,
+	input  logic        ss_wr_c1,
+	input  logic [41:0] ss_din_misc,
+	input  logic [63:0] ss_din_c0,
+	input  logic [63:0] ss_din_c1,
+	output logic [41:0] ss_dout_misc,
+	output logic [63:0] ss_dout_c0,
+	output logic [63:0] ss_dout_c1
 );
 
 	// ---- state -------------------------------------------------------------
@@ -876,7 +887,8 @@ module mos6502_ctl
 	assign hold = ~rdy_cy & ~wr_q;
 
 	always_ff @(posedge clk_sys) begin
-		if (!res_n)      rdy_q <= 1'b1;
+		if (ss_wr_misc)   rdy_q <= ss_din_misc[0];
+		else if (!res_n)  rdy_q <= 1'b1;
 		else if (phi1_en) rdy_q <= rdy;
 	end
 
@@ -1285,6 +1297,10 @@ module mos6502_ctl
 	assign nmig    = nmi_req | (nmig_c2 & ~brk_done_q);
 
 	always_ff @(posedge clk_sys) begin
+		if (ss_wr_misc) begin
+			{irq_p, nmi_p, nmi_l, nmig_c2, res_c2, res_g, vec_n_c2, res_p,
+			 sync_short, brk_done_q, tg_c2, sync_c2, end_x_q, ext_t5_r, ext_t6_r} <= ss_din_misc[20:1];
+		end else begin
 		if (phi1_en) begin
 			irq_p   <= ~irq_n;
 			nmi_p   <= ~nmi_n;
@@ -1327,6 +1343,7 @@ module mos6502_ctl
 				ext_t5_r <= ext_t5;
 				ext_t6_r <= ext_t6;
 			end
+		end
 		end
 	end
 
@@ -1378,13 +1395,28 @@ module mos6502_ctl
 		end
 	end
 
+	localparam int CTL_BITS = $bits(ctl_t);
+	logic [CTL_BITS-1:0] c_reg_flat;
+	assign c_reg_flat = c_reg;
+
+	assign ss_dout_misc = {
+		so_last, so_edge_q, wr_q, sync_q, t, int_g, int_armed, br_back_q, ir, pgx, idx_cross_q,
+		irq_p, nmi_p, nmi_l, nmig_c2, res_c2, res_g, vec_n_c2, res_p,
+		sync_short, brk_done_q, tg_c2, sync_c2, end_x_q, ext_t5_r, ext_t6_r,
+		rdy_q
+	};
+	assign ss_dout_c0 = c_reg_flat[63:0];
+	assign ss_dout_c1 = {{(128 - CTL_BITS){1'b0}}, c_reg_flat[CTL_BITS-1:64]};
+
 	// ---- registers ---------------------------------------------------------
 	always_ff @(posedge clk_sys) begin
-		// Nothing here is gated by RES any more. The die stops none of these
-		// latches; what a reset does is raise `t_zero`, which pins the chain at
-		// T0, and suppress the prefetch, which keeps SYNC down. `nt` above then
-		// holds `t` at 1 on its own.
-		if (phi2_en) begin
+		if (ss_wr_misc) begin
+			{so_last, so_edge_q, wr_q, sync_q, t, int_g, int_armed, br_back_q, ir, pgx, idx_cross_q} <= ss_din_misc[41:21];
+		end else if (ss_wr_c0) begin
+			c_reg <= ctl_t'({c_reg_flat[CTL_BITS-1:64], ss_din_c0});
+		end else if (ss_wr_c1) begin
+			c_reg <= ctl_t'({ss_din_c1[CTL_BITS-65:0], c_reg_flat[63:0]});
+		end else if (phi2_en) begin
 			// The pins are sampled on phase 2.
 			so_last  <= so_n;
 			so_edge_q <= so_edge;

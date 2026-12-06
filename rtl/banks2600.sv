@@ -42,7 +42,11 @@ module mapper_F8
 	output          ram_sel,
 	output          ram_rw,
 	output  [17:0]  ram_a,
-	output  [18:0]  rom_a
+	output  [18:0]  rom_a,
+	input           ss_freeze,
+	input           ss_wr,
+	input   [31:0]  ss_in,
+	output  [31:0]  ss_out
 );
 	assign flags_out = 16'd0;
 	assign d_out = 8'd0;
@@ -52,17 +56,22 @@ module mapper_F8
 	assign ram_rw = sc ? a_in[7] : 1'd1;
 
 	logic bank;
+	assign ss_out = {31'd0, bank};
 
 	always @(posedge clk) begin
-		if (a_change) begin
-			case (a_in)
-				13'h1FF8: bank <= 0;
-				13'h1FF9: bank <= 1;
-				default: ;
-			endcase
+		if (ss_wr) begin
+			bank <= ss_in[0];
+		end else if (!ss_freeze) begin
+			if (a_change) begin
+				case (a_in)
+					13'h1FF8: bank <= 0;
+					13'h1FF9: bank <= 1;
+					default: ;
+				endcase
+			end
+			if (reset)
+				bank <= 1;
 		end
-		if (reset)
-			bank <= 1;
 	end
 
 	assign rom_a = {3'd0, bank, a_in[11:0]};
@@ -83,7 +92,11 @@ module mapper_F6
 	output          ram_sel,
 	output          ram_rw,
 	output  [17:0]  ram_a,
-	output  [18:0]  rom_a
+	output  [18:0]  rom_a,
+	input           ss_freeze,
+	input           ss_wr,
+	input   [31:0]  ss_in,
+	output  [31:0]  ss_out
 );
 	assign flags_out = 16'd0;
 	assign d_out = 8'd0;
@@ -93,19 +106,24 @@ module mapper_F6
 	assign ram_rw = sc ? a_in[7] : 1'd1;
 
 	logic [1:0] bank;
+	assign ss_out = {30'd0, bank};
 
 	always @(posedge clk) begin
-		if (a_change) begin
-			case (a_in)
-				13'h1FF6: bank <= 2'd0;
-				13'h1FF7: bank <= 2'd1;
-				13'h1FF8: bank <= 2'd2;
-				13'h1FF9: bank <= 2'd3;
-				default: ;
-			endcase
+		if (ss_wr) begin
+			bank <= ss_in[1:0];
+		end else if (!ss_freeze) begin
+			if (a_change) begin
+				case (a_in)
+					13'h1FF6: bank <= 2'd0;
+					13'h1FF7: bank <= 2'd1;
+					13'h1FF8: bank <= 2'd2;
+					13'h1FF9: bank <= 2'd3;
+					default: ;
+				endcase
+			end
+			if (reset)
+				bank <= 0;
 		end
-		if (reset)
-			bank <= 0;
 	end
 
 	assign rom_a = {2'd0, bank, a_in[11:0]};
@@ -128,7 +146,11 @@ module mapper_FE // SCABS
 	output  [17:0]  ram_a,
 	output  [18:0]  rom_a,
 	// Special
-	input           ce
+	input           ce,
+	input           ss_freeze,
+	input           ss_wr,
+	input   [31:0]  ss_in,
+	output  [31:0]  ss_out
 );
 	assign flags_out = 16'd0;
 	assign d_out = 8'd0;
@@ -139,21 +161,26 @@ module mapper_FE // SCABS
 
 	logic bank;
 	logic latch_next;
+	assign ss_out = {30'd0, latch_next, bank};
 
 	always @(posedge clk) begin
-		if (ce) begin
-			if (a_in == 13'h1FE)
-				latch_next <= 1;
-			else
+		if (ss_wr) begin
+			{latch_next, bank} <= ss_in[1:0];
+		end else if (!ss_freeze) begin
+			if (ce) begin
+				if (a_in == 13'h1FE)
+					latch_next <= 1;
+				else
+					latch_next <= 0;
+
+				if (latch_next)
+					bank <= ~d_in[5];
+			end
+
+			if (reset) begin
+				bank <= 0;
 				latch_next <= 0;
-
-			if (latch_next)
-				bank <= ~d_in[5];
-		end
-
-		if (reset) begin
-			bank <= 0;
-			latch_next <= 0;
+			end
 		end
 	end
 
@@ -175,7 +202,11 @@ module mapper_E0
 	output          ram_sel,
 	output          ram_rw,
 	output  [17:0]  ram_a,
-	output  [18:0]  rom_a
+	output  [18:0]  rom_a,
+	input           ss_freeze,
+	input           ss_wr,
+	input   [31:0]  ss_in,
+	output  [31:0]  ss_out
 );
 	assign flags_out = 16'd0;
 	assign d_out = 8'd0;
@@ -186,18 +217,23 @@ module mapper_E0
 
 	logic [2:0] banks[3];
 	logic [2:0] current_bank;
+	assign ss_out = {23'd0, banks[2], banks[1], banks[0]};
 
 	always @(posedge clk) begin
-		if (a_change) begin
-			case (a_in[12:3])
-				{9'h1FE, 1'b0}: banks[0] <= a_in[2:0];
-				{9'h1FE, 1'b1}: banks[1] <= a_in[2:0];
-				{9'h1FF, 1'b0}: banks[2] <= a_in[2:0];
-				default: ;
-			endcase
+		if (ss_wr) begin
+			{banks[2], banks[1], banks[0]} <= ss_in[8:0];
+		end else if (!ss_freeze) begin
+			if (a_change) begin
+				case (a_in[12:3])
+					{9'h1FE, 1'b0}: banks[0] <= a_in[2:0];
+					{9'h1FE, 1'b1}: banks[1] <= a_in[2:0];
+					{9'h1FF, 1'b0}: banks[2] <= a_in[2:0];
+					default: ;
+				endcase
+			end
+			if (reset)
+				banks <= '{3'd0, 3'd0, 3'd0};
 		end
-		if (reset)
-			banks <= '{3'd0, 3'd0, 3'd0};
 	end
 
 	always_comb begin
@@ -227,7 +263,11 @@ module mapper_3F
 	output          ram_sel,
 	output          ram_rw,
 	output  [17:0]  ram_a,
-	output  [18:0]  rom_a
+	output  [18:0]  rom_a,
+	input           ss_freeze,
+	input           ss_wr,
+	input   [31:0]  ss_in,
+	output  [31:0]  ss_out
 );
 	assign flags_out = 16'd0;
 	assign d_out = 8'd0;
@@ -238,17 +278,22 @@ module mapper_3F
 
 	logic [7:0] bank;
 	wire [7:0] current_bank = ~a_in[11] ? bank : 8'hFF;
+	assign ss_out = {24'd0, bank};
 
 	// The bank register is address $3F, and only that address. The cartridge
 	// edge carries no R/W, so a wider window would also latch on reads: the
 	// dummy read of $0000 inside STA $00,X would switch banks mid-instruction,
 	// which is exactly what Miner 2049er's zero page clear does.
 	always @(posedge clk) begin
-		if (a_in == 13'h3F)
-			bank <= d_in;
+		if (ss_wr) begin
+			bank <= ss_in[7:0];
+		end else if (!ss_freeze) begin
+			if (a_in == 13'h3F)
+				bank <= d_in;
 
-		if (reset)
-			bank <= '0;
+			if (reset)
+				bank <= '0;
+		end
 	end
 
 	assign rom_a = {current_bank, a_in[10:0]};
@@ -269,7 +314,11 @@ module mapper_F4
 	output          ram_sel,
 	output          ram_rw,
 	output  [17:0]  ram_a,
-	output  [18:0]  rom_a
+	output  [18:0]  rom_a,
+	input           ss_freeze,
+	input           ss_wr,
+	input   [31:0]  ss_in,
+	output  [31:0]  ss_out
 );
 	assign flags_out = 16'd0;
 	assign d_out = 8'd0;
@@ -279,23 +328,28 @@ module mapper_F4
 	assign ram_rw = sc ? a_in[7] : 1'd1;
 
 	logic [2:0] bank;
+	assign ss_out = {29'd0, bank};
 
 	always @(posedge clk) begin
-		if (a_change) begin
-			case (a_in)
-				13'h1FF4: bank <= 3'd0;
-				13'h1FF5: bank <= 3'd1;
-				13'h1FF6: bank <= 3'd2;
-				13'h1FF7: bank <= 3'd3;
-				13'h1FF8: bank <= 3'd4;
-				13'h1FF9: bank <= 3'd5;
-				13'h1FFA: bank <= 3'd6;
-				13'h1FFB: bank <= 3'd7;
-				default: ;
-			endcase
+		if (ss_wr) begin
+			bank <= ss_in[2:0];
+		end else if (!ss_freeze) begin
+			if (a_change) begin
+				case (a_in)
+					13'h1FF4: bank <= 3'd0;
+					13'h1FF5: bank <= 3'd1;
+					13'h1FF6: bank <= 3'd2;
+					13'h1FF7: bank <= 3'd3;
+					13'h1FF8: bank <= 3'd4;
+					13'h1FF9: bank <= 3'd5;
+					13'h1FFA: bank <= 3'd6;
+					13'h1FFB: bank <= 3'd7;
+					default: ;
+				endcase
+			end
+			if (reset)
+				bank <= 0;
 		end
-		if (reset)
-			bank <= 0;
 	end
 
 	assign rom_a = {1'd0, bank, a_in[11:0]};
@@ -645,7 +699,11 @@ module mapper_FA
 	output          ram_sel,
 	output          ram_rw,
 	output  [17:0]  ram_a,
-	output  [18:0]  rom_a
+	output  [18:0]  rom_a,
+	input           ss_freeze,
+	input           ss_wr,
+	input   [31:0]  ss_in,
+	output  [31:0]  ss_out
 );
 	assign flags_out = 16'd0;
 	assign d_out = 8'd0;
@@ -655,18 +713,23 @@ module mapper_FA
 	assign ram_rw = sc ? a_in[7] : a_in[8];
 
 	logic [1:0] bank;
+	assign ss_out = {30'd0, bank};
 
 	always @(posedge clk) begin
-		if (a_change) begin
-			case (a_in)
-				13'h1FF8: bank <= 2'd0;
-				13'h1FF9: bank <= 2'd1;
-				13'h1FFA: bank <= 2'd2;
-				default: ;
-			endcase
+		if (ss_wr) begin
+			bank <= ss_in[1:0];
+		end else if (!ss_freeze) begin
+			if (a_change) begin
+				case (a_in)
+					13'h1FF8: bank <= 2'd0;
+					13'h1FF9: bank <= 2'd1;
+					13'h1FFA: bank <= 2'd2;
+					default: ;
+				endcase
+			end
+			if (reset)
+				bank <= 0;
 		end
-		if (reset)
-			bank <= 0;
 	end
 
 	assign rom_a = {2'd0, bank, a_in[11:0]};
@@ -742,7 +805,11 @@ module mapper_UA
 	output  [17:0]  ram_a,
 	output  [18:0]  rom_a,
 	// special
-	input           swapped // Swapped flag for the UASW mapper (Mickey)
+	input           swapped, // Swapped flag for the UASW mapper (Mickey)
+	input           ss_freeze,
+	input           ss_wr,
+	input   [31:0]  ss_in,
+	output  [31:0]  ss_out
 );
 	assign flags_out = 16'd0;
 	assign d_out = 8'd0;
@@ -752,17 +819,22 @@ module mapper_UA
 	assign ram_rw = sc ? a_in[7] : 1'd1;
 
 	logic bank;
+	assign ss_out = {31'd0, bank};
 
 	always @(posedge clk) begin
-		if (a_change) begin
-			case (a_in & 13'h126F)
-				13'h0220: bank <= swapped;
-				13'h0240: bank <= ~swapped;
-				default: ;
-			endcase
+		if (ss_wr) begin
+			bank <= ss_in[0];
+		end else if (!ss_freeze) begin
+			if (a_change) begin
+				case (a_in & 13'h126F)
+					13'h0220: bank <= swapped;
+					13'h0240: bank <= ~swapped;
+					default: ;
+				endcase
+			end
+			if (reset)
+				bank <= 0;
 		end
-		if (reset)
-			bank <= 0;
 	end
 
 	assign rom_a = {3'd0, bank, a_in[11:0]};
@@ -783,10 +855,15 @@ module mapper_E7
 	output          ram_sel,
 	output          ram_rw,
 	output  [17:0]  ram_a,
-	output  logic [18:0]  rom_a
+	output  logic [18:0]  rom_a,
+	input           ss_freeze,
+	input           ss_wr,
+	input   [31:0]  ss_in,
+	output  [31:0]  ss_out
 );
 	logic [2:0] bank;
 	logic [1:0] ram_bank;
+	assign ss_out = {27'd0, ram_bank, bank};
 
 	// FIXME: Add upper ram bank?
 	assign flags_out = 16'd0;
@@ -806,17 +883,21 @@ module mapper_E7
 	end
 
 	always @(posedge clk) begin
-		if (a_change) begin
-			if (a_in[12:4] == 9'h1FE) begin
-				if (~a_in[3])
-					bank <= a_in[2:0];
-				else if (~a_in[2])
-					ram_bank <= a_in[1:0];
+		if (ss_wr) begin
+			{ram_bank, bank} <= ss_in[4:0];
+		end else if (!ss_freeze) begin
+			if (a_change) begin
+				if (a_in[12:4] == 9'h1FE) begin
+					if (~a_in[3])
+						bank <= a_in[2:0];
+					else if (~a_in[2])
+						ram_bank <= a_in[1:0];
+				end
 			end
-		end
-		if (reset) begin
-			bank <= 0;
-			ram_bank <= 0;
+			if (reset) begin
+				bank <= 0;
+				ram_bank <= 0;
+			end
 		end
 	end
 
@@ -836,7 +917,11 @@ module mapper_F0
 	output          ram_sel,
 	output          ram_rw,
 	output  [17:0]  ram_a,
-	output  [18:0]  rom_a
+	output  [18:0]  rom_a,
+	input           ss_freeze,
+	input           ss_wr,
+	input   [31:0]  ss_in,
+	output  [31:0]  ss_out
 );
 	assign flags_out = 16'd0;
 	assign d_out = 8'd0;
@@ -846,14 +931,19 @@ module mapper_F0
 	assign ram_rw = sc ? a_in[7] : 1'd1;
 
 	logic [3:0] bank;
+	assign ss_out = {28'd0, bank};
 
 	always @(posedge clk) begin
-		if (a_change) begin
-			if (a_in == 13'h1FF0)
-				bank <= bank + 1'd1;
-		end
-		if (reset) begin
-			bank <= 0;
+		if (ss_wr) begin
+			bank <= ss_in[3:0];
+		end else if (!ss_freeze) begin
+			if (a_change) begin
+				if (a_in == 13'h1FF0)
+					bank <= bank + 1'd1;
+			end
+			if (reset) begin
+				bank <= 0;
+			end
 		end
 	end
 	assign rom_a = {bank, a_in[11:0]};
@@ -876,7 +966,11 @@ module mapper_32
 	output  [17:0]  ram_a,
 	output  [18:0]  rom_a,
 	// Special
-	input           cold_reset
+	input           cold_reset,
+	input           ss_freeze,
+	input           ss_wr,
+	input   [31:0]  ss_in,
+	output  [31:0]  ss_out
 );
 	assign flags_out = 16'd0;
 	assign d_out = 8'd0;
@@ -887,13 +981,18 @@ module mapper_32
 
 	logic [4:0] bank;
 	logic old_reset;
+	assign ss_out = {26'd0, old_reset, bank};
 
 	always @(posedge clk) begin
-		old_reset <= reset;
-		if (~old_reset && reset)
-			bank <= bank + 1'd1;
-		if (cold_reset)
-			bank <= 0;
+		if (ss_wr) begin
+			{old_reset, bank} <= ss_in[5:0];
+		end else if (!ss_freeze) begin
+			old_reset <= reset;
+			if (~old_reset && reset)
+				bank <= bank + 1'd1;
+			if (cold_reset)
+				bank <= 0;
+		end
 	end
 	assign rom_a = {bank, a_in[10:0]};
 
@@ -1245,11 +1344,16 @@ module mapper_WD
 	output  [17:0]  ram_a,
 	output  [18:0]  rom_a,
 	// special
-	input           swapped // 8195-byte dumps have 1K banks 2 and 3 swapped
+	input           swapped, // 8195-byte dumps have 1K banks 2 and 3 swapped
+	input           ss_freeze,
+	input           ss_wr,
+	input   [31:0]  ss_in,
+	output  [31:0]  ss_out
 );
 	logic [2:0] bank_config;
 	logic [3:0] pending_switch;
 	logic [2:0] banks[4];
+	assign ss_out = {13'd0, bank_config, pending_switch, banks[3], banks[2], banks[1], banks[0]};
 	
 	// Four 1k bank slots with preset configurations as follows, indexed by hotspot addr
 	logic [2:0] bank_lut[8][4];
@@ -1278,21 +1382,25 @@ module mapper_WD
 	// Bankswitching is delayed by at least three cpu clocks, and is triggered by
 	// address 0x30 through 0x3F. The bank is the bottom three bits.
 	always @(posedge clk) begin
-		if (a_change) begin
-			pending_switch <= {pending_switch[2:0], 1'b0};
-			if (pending_switch[3]) begin
-				banks <= bank_lut[bank_config];
+		if (ss_wr) begin
+			{bank_config, pending_switch, banks[3], banks[2], banks[1], banks[0]} <= ss_in[18:0];
+		end else if (!ss_freeze) begin
+			if (a_change) begin
+				pending_switch <= {pending_switch[2:0], 1'b0};
+				if (pending_switch[3]) begin
+					banks <= bank_lut[bank_config];
+				end
+				if (a_in[12:4] == 9'h003) begin
+					pending_switch <= 3'd1;
+					bank_config <= a_in[2:0];
+				end
 			end
-			if (a_in[12:4] == 9'h003) begin
-				pending_switch <= 3'd1;
-				bank_config <= a_in[2:0];
-			end
-		end
 
-		if (reset) begin
-			bank_config <= 0;
-			pending_switch <= 0;
-			banks <= bank_lut[0];
+			if (reset) begin
+				bank_config <= 0;
+				pending_switch <= 0;
+				banks <= bank_lut[0];
+			end
 		end
 	end
 endmodule
@@ -1313,7 +1421,11 @@ module mapper_3E
 	output  [17:0]  ram_a,
 	output  [18:0]  rom_a,
 	// special
-	input   [18:0]  rom_size
+	input   [18:0]  rom_size,
+	input           ss_freeze,
+	input           ss_wr,
+	input   [31:0]  ss_in,
+	output  [31:0]  ss_out
 );
 	assign flags_out = 16'd0;
 	assign d_out = 8'd0;
@@ -1326,25 +1438,31 @@ module mapper_3E
 	logic [4:0] ram_bank;
 	logic ram_en;
 	wire [7:0] highest_bank = rom_size[18:11] - 1'd1;
+	assign ss_out = {18'd0, ram_en, ram_bank, bank};
 
 	wire [7:0] current_bank = ~a_in[11] ? bank : highest_bank;
 
 	always @(posedge clk) begin
-		case (a_in)
-			13'h003F: begin
-				bank <= d_in[7:0];
+		if (ss_wr) begin
+			{ram_en, ram_bank, bank} <= ss_in[13:0];
+		end else if (!ss_freeze) begin
+			case (a_in)
+				13'h003F: begin
+					bank <= d_in[7:0];
+					ram_en <= 0;
+				end
+				13'h003E: begin
+					ram_en <= 1;
+					ram_bank <= d_in[4:0];
+				end
+				default: ;
+			endcase
+
+			if (reset) begin
+				bank <= 4'd0;
+				ram_bank <= 4'd0;
 				ram_en <= 0;
 			end
-			13'h003E: begin
-				ram_en <= 1;
-				ram_bank <= d_in[4:0];
-			end
-		endcase
-
-		if (reset) begin
-			bank <= 4'd0;
-			ram_bank <= 4'd0;
-			ram_en <= 0;
 		end
 	end
 
@@ -1366,7 +1484,11 @@ module mapper_SB
 	output          ram_sel,
 	output          ram_rw,
 	output  [17:0]  ram_a,
-	output  [18:0]  rom_a
+	output  [18:0]  rom_a,
+	input           ss_freeze,
+	input           ss_wr,
+	input   [31:0]  ss_in,
+	output  [31:0]  ss_out
 );
 	assign flags_out = 16'd0;
 	assign d_out = 8'd0;
@@ -1376,15 +1498,20 @@ module mapper_SB
 	assign ram_rw = sc ? a_in[7] : 1'd1;
 
 	logic [6:0] bank;
+	assign ss_out = {25'd0, bank};
 
 	always @(posedge clk) begin
-		if (a_change) begin
-			if (a_in[12:11] == 2'b01)
-				bank <= a_in[6:0];
-		end
+		if (ss_wr) begin
+			bank <= ss_in[6:0];
+		end else if (!ss_freeze) begin
+			if (a_change) begin
+				if (a_in[12:11] == 2'b01)
+					bank <= a_in[6:0];
+			end
 
-		if (reset)
-			bank <= 3'd0;
+			if (reset)
+				bank <= 3'd0;
+		end
 	end
 
 	assign rom_a = {bank, a_in[11:0]};
@@ -1405,7 +1532,11 @@ module mapper_EF
 	output          ram_sel,
 	output          ram_rw,
 	output  [17:0]  ram_a,
-	output  [18:0]  rom_a
+	output  [18:0]  rom_a,
+	input           ss_freeze,
+	input           ss_wr,
+	input   [31:0]  ss_in,
+	output  [31:0]  ss_out
 );
 	assign flags_out = 16'd0;
 	assign d_out = 8'd0;
@@ -1415,15 +1546,20 @@ module mapper_EF
 	assign ram_rw = sc ? a_in[7] : 1'd1;
 
 	logic [3:0] bank;
+	assign ss_out = {28'd0, bank};
 
 	always @(posedge clk) begin
-		if (a_change) begin
-			if (a_in[12:4] == 9'h1FE)
-				bank <= a_in[3:0];
-		end
+		if (ss_wr) begin
+			bank <= ss_in[3:0];
+		end else if (!ss_freeze) begin
+			if (a_change) begin
+				if (a_in[12:4] == 9'h1FE)
+					bank <= a_in[3:0];
+			end
 
-		if (reset)
-			bank <= 0;
+			if (reset)
+				bank <= 0;
+		end
 	end
 
 	assign rom_a = {bank, a_in[11:0]};
@@ -1444,7 +1580,11 @@ module mapper_JANE
 	output          ram_sel,
 	output          ram_rw,
 	output  [17:0]  ram_a,
-	output  [18:0]  rom_a
+	output  [18:0]  rom_a,
+	input           ss_freeze,
+	input           ss_wr,
+	input   [31:0]  ss_in,
+	output  [31:0]  ss_out
 );
 	assign flags_out = 16'd0;
 	assign d_out = 8'd0;
@@ -1454,19 +1594,24 @@ module mapper_JANE
 	assign ram_rw = sc ? a_in[7] : 1'd1;
 
 	logic [1:0] bank;
+	assign ss_out = {30'd0, bank};
 
 	always @(posedge clk) begin
-		if (a_change) begin
-			case (a_in)
-				13'h1FF0: bank <= 2'd0;
-				13'h1FF1: bank <= 2'd1;
-				13'h1FF8: bank <= 2'd2;
-				13'h1FF9: bank <= 2'd3;
-				default: ;
-			endcase
+		if (ss_wr) begin
+			bank <= ss_in[1:0];
+		end else if (!ss_freeze) begin
+			if (a_change) begin
+				case (a_in)
+					13'h1FF0: bank <= 2'd0;
+					13'h1FF1: bank <= 2'd1;
+					13'h1FF8: bank <= 2'd2;
+					13'h1FF9: bank <= 2'd3;
+					default: ;
+				endcase
+			end
+			if (reset)
+				bank <= 2'd1;
 		end
-		if (reset)
-			bank <= 2'd1;
 	end
 
 	assign rom_a = {2'd0, bank, a_in[11:0]};
@@ -1511,7 +1656,11 @@ module mapper_0840
 	output          ram_sel,
 	output          ram_rw,
 	output  [17:0]  ram_a,
-	output  [18:0]  rom_a
+	output  [18:0]  rom_a,
+	input           ss_freeze,
+	input           ss_wr,
+	input   [31:0]  ss_in,
+	output  [31:0]  ss_out
 );
 	assign flags_out = 16'd0;
 	assign d_out = 8'd0;
@@ -1521,12 +1670,17 @@ module mapper_0840
 	assign ram_rw = 1'd1;
 
 	logic bank;
+	assign ss_out = {31'd0, bank};
 
 	always @(posedge clk) begin
-		if (a_change && a_in[12:11] == 2'b01)
-			bank <= a_in[6];
-		if (reset)
-			bank <= 0;
+		if (ss_wr) begin
+			bank <= ss_in[0];
+		end else if (!ss_freeze) begin
+			if (a_change && a_in[12:11] == 2'b01)
+				bank <= a_in[6];
+			if (reset)
+				bank <= 0;
+		end
 	end
 
 	assign rom_a = {6'd0, bank, a_in[11:0]};
@@ -1554,7 +1708,11 @@ module mapper_FC
 	output  [17:0]  ram_a,
 	output  [18:0]  rom_a,
 	// special
-	input   [31:0]  rom_size
+	input   [31:0]  rom_size,
+	input           ss_freeze,
+	input           ss_wr,
+	input   [31:0]  ss_in,
+	output  [31:0]  ss_out
 );
 	assign flags_out = 16'd0;
 	assign d_out = 8'd0;
@@ -1569,20 +1727,25 @@ module mapper_FC
 	wire  [2:0] last_bank = rom_size[14:12] - 1'd1;   // 4K..32K images
 	wire        hi_fits = {hi[5:0], 2'b00} <= {5'd0, last_bank};
 	wire  [2:0] target = (hi_fits ? {hi[0], lo} : hi[2:0]) & last_bank;
+	assign ss_out = {19'd0, hi, lo, bank};
 
 	// The data bus settles late in the cycle, so the registers follow it for
 	// as long as the address sits on the hotspot and keep the final value.
 	always @(posedge clk) begin
-		if (a_in == 13'h1FF8)
-			lo <= d_in[1:0];
-		if (a_in == 13'h1FF9)
-			hi <= d_in;
-		if (a_change && a_in == 13'h1FFC)
-			bank <= target;
-		if (reset) begin
-			bank <= 0;
-			lo <= 0;
-			hi <= 0;
+		if (ss_wr) begin
+			{hi, lo, bank} <= ss_in[12:0];
+		end else if (!ss_freeze) begin
+			if (a_in == 13'h1FF8)
+				lo <= d_in[1:0];
+			if (a_in == 13'h1FF9)
+				hi <= d_in;
+			if (a_change && a_in == 13'h1FFC)
+				bank <= target;
+			if (reset) begin
+				bank <= 0;
+				lo <= 0;
+				hi <= 0;
+			end
 		end
 	end
 
@@ -1608,7 +1771,11 @@ module mapper_DF
 	output  [17:0]  ram_a,
 	output  [18:0]  rom_a,
 	// special
-	input           big  // 256K image: BF rather than DF
+	input           big,  // 256K image: BF rather than DF
+	input           ss_freeze,
+	input           ss_wr,
+	input   [31:0]  ss_in,
+	output  [31:0]  ss_out
 );
 	assign flags_out = 16'd0;
 	assign d_out = 8'd0;
@@ -1618,16 +1785,21 @@ module mapper_DF
 	assign ram_rw = sc ? a_in[7] : 1'd1;
 
 	logic [5:0] bank;
+	assign ss_out = {26'd0, bank};
 
 	always @(posedge clk) begin
-		if (a_change) begin
-			if (big && a_in[12:6] == 7'h7E)
-				bank <= a_in[5:0];
-			if (!big && a_in[12:5] == 8'hFE)
-				bank <= {1'b0, a_in[4:0]};
+		if (ss_wr) begin
+			bank <= ss_in[5:0];
+		end else if (!ss_freeze) begin
+			if (a_change) begin
+				if (big && a_in[12:6] == 7'h7E)
+					bank <= a_in[5:0];
+				if (!big && a_in[12:5] == 8'hFE)
+					bank <= {1'b0, a_in[4:0]};
+			end
+			if (reset)
+				bank <= big ? 6'd1 : 6'd15;
 		end
-		if (reset)
-			bank <= big ? 6'd1 : 6'd15;
 	end
 
 	assign rom_a = {1'b0, bank, a_in[11:0]};
@@ -1655,7 +1827,11 @@ module mapper_MC #(parameter SLICE = 0)
 	output  [18:0]  rom_a,
 	// special
 	input           load_start,
-	input   [31:0]  rom_size
+	input   [31:0]  rom_size,
+	input           ss_freeze,
+	input           ss_wr,
+	input   [31:0]  ss_in,
+	output  [31:0]  ss_out
 );
 	assign flags_out = 16'd0;
 	assign d_out = 8'd0;
@@ -1669,30 +1845,35 @@ module mapper_MC #(parameter SLICE = 0)
 	logic       reset_d, armed;
 	wire  [7:0] last_game = (SLICE == 0 ? rom_size[18:11] :
 	                         SLICE == 1 ? rom_size[19:12] : rom_size[20:13]) - 1'd1;
+	assign ss_out = {21'd0, armed, reset_d, bank, game};
 
 	// The load itself holds reset high; the first falling edge after the load
 	// arms the counter so only later resets count.
 	always @(posedge clk) begin
-		reset_d <= reset;
-		if (load_start) begin
-			game <= 0;
-			armed <= 0;
-		end else begin
-			if (reset_d && !reset)
-				armed <= 1;
-			if (reset && !reset_d && armed)
-				game <= (game + 1'd1) & last_game;
-		end
+		if (ss_wr) begin
+			{armed, reset_d, bank, game} <= ss_in[10:0];
+		end else if (!ss_freeze) begin
+			reset_d <= reset;
+			if (load_start) begin
+				game <= 0;
+				armed <= 0;
+			end else begin
+				if (reset_d && !reset)
+					armed <= 1;
+				if (reset && !reset_d && armed)
+					game <= (game + 1'd1) & last_game;
+			end
 
-		if (a_change) begin
-			case (a_in)
-				13'h1FF8: bank <= 0;
-				13'h1FF9: bank <= 1;
-				default: ;
-			endcase
+			if (a_change) begin
+				case (a_in)
+					13'h1FF8: bank <= 0;
+					13'h1FF9: bank <= 1;
+					default: ;
+				endcase
+			end
+			if (reset)
+				bank <= 1;
 		end
-		if (reset)
-			bank <= 1;
 	end
 
 	generate

@@ -68,8 +68,12 @@ module maria(
 	output logic        drive_AB,    // Used to overcome the lack of a bidirectional bus
 	input  logic        hide_border, // Option to hide the boarder
 	input  logic        bypass_bios, // Flag to tell maria to initialize to a post-bios state
-	input  logic        PAL          // Indicates the system is in either NTSC or PAL
+	input  logic        PAL,         // Indicates the system is in either NTSC or PAL
 
+	// Savestate clock-divider phase (used in 2600 mode via SS_SYS_TOP[52:38])
+	input  logic        ss_clk_wr,
+	input  logic [14:0] ss_clk_in,
+	output logic [14:0] ss_clk_out
 );
 
 	/* Original Pins:
@@ -160,8 +164,16 @@ module maria(
 
 	assign tia_clk_en = ~|tia_enable_count;
 	assign tia_clk_x2 = tia_clk_en && mclk0;
+	assign ss_clk_out = {
+		clk_toggle, mclk0_pending, mclk1_pending, pclk0_pending, pclk1_pending,
+		clock_div, pclk_toggle, pclk, slow_clk_latch, tia_enable_count
+	};
 
 	always @(posedge clk_sys) begin
+		if (ss_clk_wr) begin
+			{clk_toggle, mclk0_pending, mclk1_pending, pclk0_pending, pclk1_pending,
+			 clock_div, pclk_toggle, pclk, slow_clk_latch, tia_enable_count} <= ss_clk_in;
+		end else begin
 		if (reset) begin
 			ready_int <= 1'b1;
 		end
@@ -233,6 +245,7 @@ module maria(
 				pclk_toggle <= 1'b0;
 				clock_div <= sel_slow_clock ? 3'd2 : 3'd1;
 			end
+		end
 		end
 	end
 

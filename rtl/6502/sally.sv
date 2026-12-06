@@ -126,8 +126,20 @@ module sally (
 	// Debug only, passed straight through from the core. Nothing on the board
 	// has anything like these.
 	output logic  [7:0] dbg_a, dbg_x, dbg_y, dbg_s, dbg_p, dbg_ir,
-	output logic [15:0] dbg_pc
+	output logic [15:0] dbg_pc,
+
+	// Savestate bus (uses SS_CPU_0..SS_CPU_4)
+	input  logic        ss_wr,
+	input  logic  [5:0] ss_index,
+	input  logic [63:0] ss_din,
+	output logic [63:0] ss_dout
 );
+
+	wire ss_wr_0 = ss_wr && (ss_index == 6'd1);
+	wire ss_wr_1 = ss_wr && (ss_index == 6'd2);
+	wire ss_wr_2 = ss_wr && (ss_index == 6'd3);
+	wire ss_wr_3 = ss_wr && (ss_index == 6'd4);
+	wire ss_wr_4 = ss_wr && (ss_index == 6'd5);
 
 	// The 7474 pair. Two phase-2 samples in, two out; MARIA holds halt_n low
 	// for a whole number of CPU cycles, so the release is symmetric with the
@@ -135,7 +147,10 @@ module sally (
 	logic halt_s, halt_bus;
 
 	always_ff @(posedge clk_sys) begin
-		if (!res_n) begin
+		if (ss_wr_2) begin
+			halt_s   <= ss_din[56];
+			halt_bus <= ss_din[57];
+		end else if (!res_n) begin
 			halt_s   <= 1'b0;
 			halt_bus <= 1'b0;
 		end else if (phi2_en) begin
@@ -203,12 +218,16 @@ module sally (
 	// phase outputs freeze with it.
 	logic phase2;
 	always_ff @(posedge clk_sys) begin
-		if      (phi1_en) phase2 <= 1'b0;
+		if (ss_wr_2)      phase2 <= ss_din[58];
+		else if (phi1_en) phase2 <= 1'b0;
 		else if (phi2_en) phase2 <= 1'b1;
 	end
 
 	assign phi1_out = ~phase2;
 	assign phi2_out =  phase2;
+
+	logic [63:0] core_ss_0, core_ss_1, core_ss_3, core_ss_4;
+	logic [55:0] core_ss_2;
 
 	mos6502 #(.BCD_EN(1'b1)) core (
 		.clk_sys  (clk_sys),
@@ -232,7 +251,30 @@ module sally (
 		.dbg_a (dbg_a), .dbg_x (dbg_x), .dbg_y(dbg_y), .dbg_s(dbg_s),
 		.dbg_p (dbg_p), .dbg_ir(dbg_ir), .dbg_pc(dbg_pc),
 		.dbg_t (), .dbg_hold(), .dbg_int_active(), .dbg_take_int(),
-		.dbg_res_active(), .dbg_tg()
+		.dbg_res_active(), .dbg_tg(),
+
+		.ss_wr_0  (ss_wr_0),
+		.ss_wr_1  (ss_wr_1),
+		.ss_wr_2  (ss_wr_2),
+		.ss_wr_3  (ss_wr_3),
+		.ss_wr_4  (ss_wr_4),
+		.ss_din   (ss_din),
+		.ss_dout_0(core_ss_0),
+		.ss_dout_1(core_ss_1),
+		.ss_dout_2(core_ss_2),
+		.ss_dout_3(core_ss_3),
+		.ss_dout_4(core_ss_4)
 	);
+
+	always_comb begin
+		case (ss_index)
+			6'd1:    ss_dout = core_ss_0;
+			6'd2:    ss_dout = core_ss_1;
+			6'd3:    ss_dout = {5'd0, phase2, halt_bus, halt_s, core_ss_2};
+			6'd4:    ss_dout = core_ss_3;
+			6'd5:    ss_dout = core_ss_4;
+			default: ss_dout = 64'd0;
+		endcase
+	end
 
 endmodule

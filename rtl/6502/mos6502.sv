@@ -75,7 +75,20 @@ module mos6502
 	output logic [15:0] dbg_pc,
 	output logic  [3:0] dbg_t,
 	output logic        dbg_hold, dbg_int_active, dbg_take_int, dbg_res_active,
-	output logic [15:0] dbg_tg
+	output logic [15:0] dbg_tg,
+
+	// Savestate interface (indices SS_CPU_0..SS_CPU_4 handled by parent sally)
+	input  logic        ss_wr_0,
+	input  logic        ss_wr_1,
+	input  logic        ss_wr_2,
+	input  logic        ss_wr_3,
+	input  logic        ss_wr_4,
+	input  logic [63:0] ss_din,
+	output logic [63:0] ss_dout_0,
+	output logic [63:0] ss_dout_1,
+	output logic [55:0] ss_dout_2,
+	output logic [63:0] ss_dout_3,
+	output logic [63:0] ss_dout_4
 );
 
 	ctl_t       c;
@@ -84,6 +97,9 @@ module mos6502
 	logic [7:0] a, x, y, s, p, dl, pcl, pch;
 	logic       acr_now;
 
+	logic [10:0] ss_dp_dout_2;
+	logic [41:0] ss_ctl_dout_2;
+
 	mos6502_ctl #(.BCD_EN(BCD_EN)) ctl (
 		.clk_sys(clk_sys), .phi1_en(phi1_en), .phi2_en(phi2_en),
 		.res_n(res_n), .rdy(rdy), .irq_n(irq_n), .nmi_n(nmi_n), .so_n(so_n),
@@ -91,7 +107,16 @@ module mos6502
 		.c(c), .ir(ir), .sync(sync_ctl), .jammed(jammed),
 		.dbg_t(dbg_t), .dbg_hold(dbg_hold),
 		.dbg_int_active(dbg_int_active), .dbg_take_int(dbg_take_int),
-		.dbg_res_active(dbg_res_active), .dbg_tg(dbg_tg)
+		.dbg_res_active(dbg_res_active), .dbg_tg(dbg_tg),
+		.ss_wr_misc(ss_wr_2),
+		.ss_wr_c0(ss_wr_3),
+		.ss_wr_c1(ss_wr_4),
+		.ss_din_misc(ss_din[52:11]),
+		.ss_din_c0(ss_din),
+		.ss_din_c1(ss_din),
+		.ss_dout_misc(ss_ctl_dout_2),
+		.ss_dout_c0(ss_dout_3),
+		.ss_dout_c1(ss_dout_4)
 	);
 
 	mos6502_dp #(.BCD_EN(BCD_EN)) dp (
@@ -99,7 +124,16 @@ module mos6502
 		.c(c), .ir(ir), .data_in(data_in),
 		.a(a), .x(x), .y(y), .s(s), .p(p), .dl(dl),
 		.addr_out(addr_out), .data_out(data_out),
-		.acr_now(acr_now), .pcl(pcl), .pch(pch)
+		.acr_now(acr_now), .pcl(pcl), .pch(pch),
+		.ss_wr_0(ss_wr_0),
+		.ss_wr_1(ss_wr_1),
+		.ss_wr_2(ss_wr_2),
+		.ss_din_0(ss_din),
+		.ss_din_1(ss_din),
+		.ss_din_2(ss_din[10:0]),
+		.ss_dout_0(ss_dout_0),
+		.ss_dout_1(ss_dout_1),
+		.ss_dout_2(ss_dp_dout_2)
 	);
 
 	assign dbg_a  = a;   assign dbg_x = x;  assign dbg_y = y;
@@ -110,8 +144,9 @@ module mos6502
 	// look like the real pins to anything downstream.
 	logic phase2;
 	always_ff @(posedge clk_sys) begin
-		if      (phi1_en) phase2 <= 1'b0;
-		else if (phi2_en) phase2 <= 1'b1;
+		if (ss_wr_2)       phase2 <= ss_din[53];
+		else if (phi1_en)  phase2 <= 1'b0;
+		else if (phi2_en)  phase2 <= 1'b1;
 	end
 
 	assign phi1_out = ~phase2;
@@ -128,11 +163,16 @@ module mos6502
 	// and the control word quiet while a reset is recognised.
 	logic wr_pin, sync_pin;
 	always_ff @(posedge clk_sys) begin
-		if (phi1_en) begin
+		if (ss_wr_2) begin
+			wr_pin   <= ss_din[54];
+			sync_pin <= ss_din[55];
+		end else if (phi1_en) begin
 			wr_pin   <= c.wr;
 			sync_pin <= sync_ctl;
 		end
 	end
+
+	assign ss_dout_2 = {sync_pin, wr_pin, phase2, ss_ctl_dout_2, ss_dp_dout_2};
 
 	assign rw_n = ~wr_pin;
 	assign sync = sync_pin;

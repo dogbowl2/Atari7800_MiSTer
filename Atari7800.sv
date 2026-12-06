@@ -94,9 +94,17 @@ reg old_cart_download = 1'b0;
 
 `include "build_id.v"
 parameter CONF_STR = {
-	"ATARI7800;;",
+	"ATARI7800;SS3E000000:40000;",
 	"FS1,A78A26BIN;",
 	"FC2,ROMBIN,Load BIOS;",
+	"-;",
+	"P5,Save States;",
+	"P5-;",
+	"P5O[85:84],Slot,1,2,3,4;",
+	"d5P5R[86],Save State (Alt+F7-F10);",
+	"d5P5R[87],Load State (F7-F10);",
+	"P5-;",
+	"P5O[89],Save to SD Card,On,Off;",
 	"-;",
 	"OFG,Region,Auto,NTSC,PAL;",
 	"OC,Difficulty Right,A,B;",
@@ -156,7 +164,7 @@ parameter CONF_STR = {
 	"o3,Pause Core on OSD,Off,On;",
 	"-;",
 	"R0,Hard Reset;",
-	"J,Fire1,Fire2,Pause/B&W,Select,Reset(Start),Paddle Button,Diff L,Diff R,Halt;",
+	"J,Fire1,Fire2,Pause/B&W,Select,Reset(Start),Paddle Button,Diff L,Diff R,Halt,Savestates,Rewind;",
 	"jn,A,B,R,Select,Start,X|P;",
 	"jp,B,Y,R,Select,Start,X|P;",
 	"I,",
@@ -171,7 +179,20 @@ parameter CONF_STR = {
 	"Black and White: Off,",
 	"Black and White: On,",
 	"Paddle Mode Enabled,",
-	"Joystick Mode Enabled;",
+	"Joystick Mode Enabled,",
+	"SS: L/R=Slot Start+Dn/Up=Save/Load,",
+	"Save State Slot 1,",
+	"Save State Slot 2,",
+	"Save State Slot 3,",
+	"Save State Slot 4,",
+	"Slot 1 Saved,",
+	"Slot 1 Loaded,",
+	"Slot 2 Saved,",
+	"Slot 2 Loaded,",
+	"Slot 3 Saved,",
+	"Slot 3 Loaded,",
+	"Slot 4 Saved,",
+	"Slot 4 Loaded;",
 	"V,v",`BUILD_DATE
 };
 
@@ -249,7 +270,7 @@ hps_io #(.CONF_STR(CONF_STR)) hps_io
 	.status             (status),
 	.status_set         (status_set),
 	.status_in          (status_in),
-	.status_menumask    ({~use_composite,status[31:30] != 3,~tia_en,(is_snac0 | is_snac1),en216p}),
+	.status_menumask    ({~ss_allow,~use_composite,status[31:30] != 3,~tia_en,(is_snac0 | is_snac1),en216p}),
 
 	.ioctl_addr         (ioctl_addr),
 	.ioctl_dout         (ioctl_dout),
@@ -458,6 +479,37 @@ logic use_sk;
 logic core_paused;
 logic freeze_sync;
 
+// Savestate UI & core control signals
+logic       ss_allow, ss_busy, ss_save_done, ss_load_done, ss_load_err;
+logic       ss_save_ui, ss_load_ui;
+logic       ss_info_req;
+logic [7:0] ss_info;
+logic       ss_status_update;
+logic [1:0] ss_selected_slot;
+
+savestate_ui #(
+	.INFO_TIMEOUT_BITS(24),
+	.INFO_BASE(8'd13)
+) ss_ui (
+	.clk           (clk_sys),
+	.ps2_key       (ps2_key),
+	.allow_ss      (ss_allow && !ss_busy),
+	.joySS         (joy0[13]),
+	.joyRight      (joy0[0]),
+	.joyLeft       (joy0[1]),
+	.joyDown       (joy0[2]),
+	.joyUp         (joy0[3]),
+	.joyStart      (joy0[8]),
+	.status_slot   (status[85:84]),
+	.OSD_saveload  ({status[87], status[86]}),
+	.ss_save       (ss_save_ui),
+	.ss_load       (ss_load_ui),
+	.ss_info_req   (ss_info_req),
+	.ss_info       (ss_info),
+	.statusUpdate  (ss_status_update),
+	.selected_slot (ss_selected_slot)
+);
+
 logic fa2_nvram_request;
 logic fa2_nvram_write;
 logic [7:0] fa2_nvram_addr;
@@ -649,7 +701,20 @@ Atari7800 main
 	.pal_wr       (ioctl_wr),
 	.pal_data     (ioctl_dout[7:0]),
 	.blend        (status[61]),
-	.i_read       (i_read)
+	.i_read       (i_read),
+
+	// Savestates
+	.ss_save_req     (ss_save_ui),
+	.ss_load_req     (ss_load_ui),
+	.ss_slot         (ss_selected_slot),
+	.ss_increase_hdr (~status[89]),
+	.ss_is_rewind    (1'b0),
+	.ss_ext_base_word(29'd0),
+	.ss_allow        (ss_allow),
+	.ss_busy         (ss_busy),
+	.ss_save_done    (ss_save_done),
+	.ss_load_done    (ss_load_done),
+	.ss_load_err     (ss_load_err)
 );
 
 ////////////////////////////  MEMORY  ///////////////////////////////////
@@ -803,7 +868,7 @@ sdram sdram
 // 7800: Bits PB 2 & 4 are used for output to select 2 button mode.
 
 assign info_req = pad0_assigned | pad1_assigned | pad2_assigned |
-	pad3_assigned | toggle_bw | toggle_ldiff | toggle_rdiff | toggle_paddle;
+	pad3_assigned | toggle_bw | toggle_ldiff | toggle_rdiff | toggle_paddle | ss_info_req;
 
 always_comb begin
 	info = 8'd0;
@@ -823,6 +888,8 @@ always_comb begin
 		info = status[62] ? 8'd9: 8'd10;
 	if (toggle_paddle)
 		info = (auto_paddle ? 8'd11 : 8'd12);
+	if (ss_info_req)
+		info = ss_info;
 end
 
 assign PBin[7] = ~status[12];              // Right diff
@@ -932,12 +999,14 @@ wire toggle_bw = ~old_bw && is_bw;
 wire toggle_paddle = old_auto_paddle != auto_paddle;
 wire toggle_halt = old_halt && ~is_halt;
 
-assign status_set = toggle_rdiff || toggle_ldiff || toggle_bw;
+assign status_set = toggle_rdiff || toggle_ldiff || toggle_bw || ss_status_update;
 always_comb begin
 	status_in = status;
 	status_in[62] = tia_en && toggle_bw ? ~status[62] : status[62];
 	status_in[12] = toggle_rdiff ? ~status[12] : status[12];
 	status_in[13] = toggle_ldiff ? ~status[13] : status[13];
+	if (ss_status_update)
+		status_in[85:84] = ss_selected_slot;
 end
 
 always @(posedge clk_sys) begin
@@ -1000,8 +1069,9 @@ wire joya_b2 = ~PBout[2] && ~tia_en && joy0_type != 5;
 wire joyb_b2 = ~PBout[4] && ~tia_en && joy1_type != 5;
 
 logic [15:0] joya, joyb;
-assign joya = (status[46] && ~iout[0]) ? joy2 : (status[7] ? joy1 : joy0);
-assign joyb = (status[46] && ~iout[0]) ? joy3 : (status[7] ? joy0 : joy1);
+wire [15:0] joy0_eff = joy0[13] ? 16'd0 : joy0;
+assign joya = (status[46] && ~iout[0]) ? joy2 : (status[7] ? joy1 : joy0_eff);
+assign joyb = (status[46] && ~iout[0]) ? joy3 : (status[7] ? joy0_eff : joy1);
 
 //    Col0  Col1  Col2
 logic key3, key2, key1; // Row 0

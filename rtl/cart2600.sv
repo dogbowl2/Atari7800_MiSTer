@@ -116,7 +116,16 @@ module cart2600
 	// Tape Signals
 	output          tape_audio, // Tape audio output
 	input    [1:0]  tape_in,    // ADC tape input
-	input           fix_sc_cs   // Fix Supercharger Checksums menu option
+	input           fix_sc_cs,  // Fix Supercharger Checksums menu option
+
+	// Savestate bus (uses SS_CART26_0 = 24)
+	input  logic        ss_freeze,
+	input  logic        ss_wr,
+	input  logic  [5:0] ss_index,
+	input  logic [63:0] ss_din,
+	output logic [63:0] ss_dout,
+	output logic        ss_supported,
+	output logic [12:0] ss_cartram_qwords
 );
 	`define NUM_MAPPERS BANKEND
 
@@ -220,7 +229,64 @@ module cart2600
 	// occur just before or just after phi2 on a real system. On some 7800 systems, A12 is delayed
 	// in an atypical way causing this to trigger incorrectly for some games, however this
 	// design does not reproduce that issue.
-	wire address_change = old_ain != a_in;
+	wire address_change = !ss_freeze && (old_ain != a_in);
+
+	// Savestate mapper allowlist, RAM size lookup, and state bus
+	wire ss_wr_cart = ss_wr && (ss_index == 6'd24);
+	logic [31:0] mapper_ss_out [0:`NUM_MAPPERS-1];
+
+	always_comb begin
+		ss_supported = 1'b0;
+		ss_cartram_qwords = sc ? 13'd16 : 13'd0;
+		case (mapper)
+			BANK00, BANK2K, BANKF8, BANKF6, BANKFE, BANKE0, BANK3F, BANKF4,
+			BANKUA, BANKF0, BANK32, BANKSB, BANKEF, BANKJANE, BANK0840,
+			BANKFC, BANKDF, BANKMC2K, BANKMC4K, BANKMC8K: begin
+				ss_supported = 1'b1;
+				ss_cartram_qwords = sc ? 13'd16 : 13'd0;
+			end
+			BANKWD: begin
+				ss_supported = 1'b1;
+				ss_cartram_qwords = 13'd16; // 64 B rounded to 128 B
+			end
+			BANKFA: begin
+				ss_supported = 1'b1;
+				ss_cartram_qwords = sc ? 13'd16 : 13'd32; // 256 B
+			end
+			BANKCV: begin
+				ss_supported = 1'b1;
+				ss_cartram_qwords = sc ? 13'd16 : 13'd128; // 1 KiB
+			end
+			BANKE7: begin
+				ss_supported = 1'b1;
+				ss_cartram_qwords = 13'd256; // 2 KiB
+			end
+			BANK3E: begin
+				ss_supported = 1'b1;
+				ss_cartram_qwords = 13'd4096; // 32 KiB
+			end
+			default: begin
+				ss_supported = 1'b0;
+				ss_cartram_qwords = 13'd0;
+			end
+		endcase
+	end
+
+	// Tie unused/stateless mapper state slots to 0
+	assign mapper_ss_out[BANK00]   = 32'd0;
+	assign mapper_ss_out[BANK2K]   = 32'd0;
+	assign mapper_ss_out[BANKCV]   = 32'd0;
+	assign mapper_ss_out[BANKP2]   = 32'd0;
+	assign mapper_ss_out[BANKAR]   = 32'd0;
+	assign mapper_ss_out[BANKCTY]  = 32'd0;
+	assign mapper_ss_out[BANKDPCP] = 32'd0;
+	assign mapper_ss_out[BANKCDF]  = 32'd0;
+	assign mapper_ss_out[BANKBUS]  = 32'd0;
+	assign mapper_ss_out[BANKFA2]  = 32'd0;
+	assign mapper_ss_out[BANKELF]  = 32'd0;
+
+	assign ss_dout = (ss_index == 6'd24) ?
+		{11'd0, sc, mapper, access_taken, old_ain, mapper_ss_out[mapper]} : 64'd0;
 
 	// A Harmony/Melody powers up in a boot stub that serves ROM and ignores
 	// hotspots and registers until the 6507 is running cartridge code. On a
@@ -236,14 +302,21 @@ module cart2600
 	// dropped the store.
 	logic access_taken;
 	always @(posedge clk) begin
-		if (reset || address_change || phi1)
-			access_taken <= 1'b0;
-		else if (phi2)
-			access_taken <= 1'b1;
+		if (ss_wr_cart)
+			access_taken <= ss_din[45];
+		else if (!ss_freeze) begin
+			if (reset || address_change || phi1)
+				access_taken <= 1'b0;
+			else if (phi2)
+				access_taken <= 1'b1;
+		end
 	end
 
 	always @(posedge clk) begin :reset_2600_cart
-		old_ain <= a_in;
+		if (ss_wr_cart)
+			old_ain <= ss_din[44:32];
+		else if (!ss_freeze)
+			old_ain <= a_in;
 	end
 
 	// Bank CTY is compatible with F4 minus the ARM enhanced music
@@ -928,7 +1001,11 @@ module cart2600
 		.ram_sel    (ram_sel[BANKF8]),
 		.ram_rw     (ram_rw[BANKF8]),
 		.ram_a      (ram_a[BANKF8]),
-		.rom_a      (rom_addr[BANKF8])
+		.rom_a      (rom_addr[BANKF8]),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr_cart && mapper == BANKF8),
+		.ss_in      (ss_din[31:0]),
+		.ss_out     (mapper_ss_out[BANKF8])
 	);
 
 	mapper_F6 mapper_F6
@@ -945,7 +1022,11 @@ module cart2600
 		.ram_sel    (ram_sel[BANKF6]),
 		.ram_rw     (ram_rw[BANKF6]),
 		.ram_a      (ram_a[BANKF6]),
-		.rom_a      (rom_addr[BANKF6])
+		.rom_a      (rom_addr[BANKF6]),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr_cart && mapper == BANKF6),
+		.ss_in      (ss_din[31:0]),
+		.ss_out     (mapper_ss_out[BANKF6])
 	);
 
 	mapper_FE mapper_FE
@@ -963,7 +1044,11 @@ module cart2600
 		.ram_rw     (ram_rw[BANKFE]),
 		.ram_a      (ram_a[BANKFE]),
 		.rom_a      (rom_addr[BANKFE]),
-		.ce         (phi1)
+		.ce         (phi1),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr_cart && mapper == BANKFE),
+		.ss_in      (ss_din[31:0]),
+		.ss_out     (mapper_ss_out[BANKFE])
 	);
 
 	mapper_E0 mapper_E0
@@ -980,7 +1065,11 @@ module cart2600
 		.ram_sel    (ram_sel[BANKE0]),
 		.ram_rw     (ram_rw[BANKE0]),
 		.ram_a      (ram_a[BANKE0]),
-		.rom_a      (rom_addr[BANKE0])
+		.rom_a      (rom_addr[BANKE0]),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr_cart && mapper == BANKE0),
+		.ss_in      (ss_din[31:0]),
+		.ss_out     (mapper_ss_out[BANKE0])
 	);
 
 	mapper_3F mapper_3F
@@ -997,7 +1086,11 @@ module cart2600
 		.ram_sel    (ram_sel[BANK3F]),
 		.ram_rw     (ram_rw[BANK3F]),
 		.ram_a      (ram_a[BANK3F]),
-		.rom_a      (rom_addr[BANK3F])
+		.rom_a      (rom_addr[BANK3F]),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr_cart && mapper == BANK3F),
+		.ss_in      (ss_din[31:0]),
+		.ss_out     (mapper_ss_out[BANK3F])
 	);
 
 	mapper_F4 mapper_F4
@@ -1014,7 +1107,11 @@ module cart2600
 		.ram_sel    (ram_sel[BANKF4]),
 		.ram_rw     (ram_rw[BANKF4]),
 		.ram_a      (ram_a[BANKF4]),
-		.rom_a      (rom_addr[BANKF4])
+		.rom_a      (rom_addr[BANKF4]),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr_cart && mapper == BANKF4),
+		.ss_in      (ss_din[31:0]),
+		.ss_out     (mapper_ss_out[BANKF4])
 	);
 
 	mapper_P2 mapper_P2
@@ -1049,7 +1146,11 @@ module cart2600
 		.ram_sel    (ram_sel[BANKFA]),
 		.ram_rw     (ram_rw[BANKFA]),
 		.ram_a      (ram_a[BANKFA]),
-		.rom_a      (rom_addr[BANKFA])
+		.rom_a      (rom_addr[BANKFA]),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr_cart && mapper == BANKFA),
+		.ss_in      (ss_din[31:0]),
+		.ss_out     (mapper_ss_out[BANKFA])
 	);
 
 	mapper_fa2 mapper_FA2
@@ -1130,7 +1231,11 @@ module cart2600
 		.rom_a      (rom_addr[BANKUA]),
 		// UASW (Mickey) swaps the two bank-select addresses. Carried on the
 		// revision like DPC+'s stable_fractional; revision 0 is plain UA.
-		.swapped    (mapper_revision[0])
+		.swapped    (mapper_revision[0]),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr_cart && mapper == BANKUA),
+		.ss_in      (ss_din[31:0]),
+		.ss_out     (mapper_ss_out[BANKUA])
 	);
 
 	mapper_E7 mapper_E7
@@ -1147,7 +1252,11 @@ module cart2600
 		.ram_sel    (ram_sel[BANKE7]),
 		.ram_rw     (ram_rw[BANKE7]),
 		.ram_a      (ram_a[BANKE7]),
-		.rom_a      (rom_addr[BANKE7])
+		.rom_a      (rom_addr[BANKE7]),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr_cart && mapper == BANKE7),
+		.ss_in      (ss_din[31:0]),
+		.ss_out     (mapper_ss_out[BANKE7])
 	);
 
 	mapper_F0 mapper_F0
@@ -1164,7 +1273,11 @@ module cart2600
 		.ram_sel    (ram_sel[BANKF0]),
 		.ram_rw     (ram_rw[BANKF0]),
 		.ram_a      (ram_a[BANKF0]),
-		.rom_a      (rom_addr[BANKF0])
+		.rom_a      (rom_addr[BANKF0]),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr_cart && mapper == BANKF0),
+		.ss_in      (ss_din[31:0]),
+		.ss_out     (mapper_ss_out[BANKF0])
 	);
 
 	mapper_32 mapper_32
@@ -1182,7 +1295,11 @@ module cart2600
 		.ram_rw     (ram_rw[BANK32]),
 		.ram_a      (ram_a[BANK32]),
 		.rom_a      (rom_addr[BANK32]),
-		.cold_reset (mapper != BANK32)
+		.cold_reset (mapper != BANK32),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr_cart && mapper == BANK32),
+		.ss_in      (ss_din[31:0]),
+		.ss_out     (mapper_ss_out[BANK32])
 	);
 
 	mapper_AR mapper_AR
@@ -1225,7 +1342,11 @@ module cart2600
 		.ram_a      (ram_a[BANKWD]),
 		.rom_a      (rom_addr[BANKWD]),
 		// An 8195-byte dump carries banks 2 and 3 swapped; detect2600 flags it.
-		.swapped    (mapper_revision[0])
+		.swapped    (mapper_revision[0]),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr_cart && mapper == BANKWD),
+		.ss_in      (ss_din[31:0]),
+		.ss_out     (mapper_ss_out[BANKWD])
 	);
 
 	mapper_3E mapper_3E
@@ -1243,7 +1364,11 @@ module cart2600
 		.ram_rw     (ram_rw[BANK3E]),
 		.ram_a      (ram_a[BANK3E]),
 		.rom_a      (rom_addr[BANK3E]),
-		.rom_size   (rom_size[18:0])
+		.rom_size   (rom_size[18:0]),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr_cart && mapper == BANK3E),
+		.ss_in      (ss_din[31:0]),
+		.ss_out     (mapper_ss_out[BANK3E])
 	);
 
 	mapper_SB mapper_SB
@@ -1260,7 +1385,11 @@ module cart2600
 		.ram_sel    (ram_sel[BANKSB]),
 		.ram_rw     (ram_rw[BANKSB]),
 		.ram_a      (ram_a[BANKSB]),
-		.rom_a      (rom_addr[BANKSB])
+		.rom_a      (rom_addr[BANKSB]),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr_cart && mapper == BANKSB),
+		.ss_in      (ss_din[31:0]),
+		.ss_out     (mapper_ss_out[BANKSB])
 	);
 
 	mapper_EF mapper_EF
@@ -1277,7 +1406,11 @@ module cart2600
 		.ram_sel    (ram_sel[BANKEF]),
 		.ram_rw     (ram_rw[BANKEF]),
 		.ram_a      (ram_a[BANKEF]),
-		.rom_a      (rom_addr[BANKEF])
+		.rom_a      (rom_addr[BANKEF]),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr_cart && mapper == BANKEF),
+		.ss_in      (ss_din[31:0]),
+		.ss_out     (mapper_ss_out[BANKEF])
 	);
 
 	mapper_0840 mapper_0840
@@ -1294,7 +1427,11 @@ module cart2600
 		.ram_sel    (ram_sel[BANK0840]),
 		.ram_rw     (ram_rw[BANK0840]),
 		.ram_a      (ram_a[BANK0840]),
-		.rom_a      (rom_addr[BANK0840])
+		.rom_a      (rom_addr[BANK0840]),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr_cart && mapper == BANK0840),
+		.ss_in      (ss_din[31:0]),
+		.ss_out     (mapper_ss_out[BANK0840])
 	);
 
 	mapper_FC mapper_FC
@@ -1312,7 +1449,11 @@ module cart2600
 		.ram_rw     (ram_rw[BANKFC]),
 		.ram_a      (ram_a[BANKFC]),
 		.rom_a      (rom_addr[BANKFC]),
-		.rom_size   (rom_size)
+		.rom_size   (rom_size),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr_cart && mapper == BANKFC),
+		.ss_in      (ss_din[31:0]),
+		.ss_out     (mapper_ss_out[BANKFC])
 	);
 
 	mapper_DF mapper_DF
@@ -1330,7 +1471,11 @@ module cart2600
 		.ram_rw     (ram_rw[BANKDF]),
 		.ram_a      (ram_a[BANKDF]),
 		.rom_a      (rom_addr[BANKDF]),
-		.big        (rom_size[18])
+		.big        (rom_size[18]),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr_cart && mapper == BANKDF),
+		.ss_in      (ss_din[31:0]),
+		.ss_out     (mapper_ss_out[BANKDF])
 	);
 
 	mapper_MC #(.SLICE(0)) mapper_MC_MC2K
@@ -1349,7 +1494,11 @@ module cart2600
 		.ram_a      (ram_a[BANKMC2K]),
 		.rom_a      (rom_addr[BANKMC2K]),
 		.load_start (load_start),
-		.rom_size   (rom_size)
+		.rom_size   (rom_size),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr_cart && mapper == BANKMC2K),
+		.ss_in      (ss_din[31:0]),
+		.ss_out     (mapper_ss_out[BANKMC2K])
 	);
 
 	mapper_MC #(.SLICE(1)) mapper_MC_MC4K
@@ -1368,7 +1517,11 @@ module cart2600
 		.ram_a      (ram_a[BANKMC4K]),
 		.rom_a      (rom_addr[BANKMC4K]),
 		.load_start (load_start),
-		.rom_size   (rom_size)
+		.rom_size   (rom_size),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr_cart && mapper == BANKMC4K),
+		.ss_in      (ss_din[31:0]),
+		.ss_out     (mapper_ss_out[BANKMC4K])
 	);
 
 	mapper_MC #(.SLICE(2)) mapper_MC_MC8K
@@ -1387,7 +1540,11 @@ module cart2600
 		.ram_a      (ram_a[BANKMC8K]),
 		.rom_a      (rom_addr[BANKMC8K]),
 		.load_start (load_start),
-		.rom_size   (rom_size)
+		.rom_size   (rom_size),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr_cart && mapper == BANKMC8K),
+		.ss_in      (ss_din[31:0]),
+		.ss_out     (mapper_ss_out[BANKMC8K])
 	);
 
 	mapper_JANE mapper_JANE
@@ -1404,7 +1561,11 @@ module cart2600
 		.ram_sel    (ram_sel[BANKJANE]),
 		.ram_rw     (ram_rw[BANKJANE]),
 		.ram_a      (ram_a[BANKJANE]),
-		.rom_a      (rom_addr[BANKJANE])
+		.rom_a      (rom_addr[BANKJANE]),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr_cart && mapper == BANKJANE),
+		.ss_in      (ss_din[31:0]),
+		.ss_out     (mapper_ss_out[BANKJANE])
 	);
 
 endmodule

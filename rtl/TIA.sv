@@ -114,22 +114,30 @@ module lfsr_6
 	input phi2,
 	input reset,
 	input sys_reset,
-	output logic [5:0] lfsr
+	output logic [5:0] lfsr,
+	input  logic        ss_freeze,
+	input  logic        ss_wr,
+	input  logic [11:0] ss_in,
+	output logic [11:0] ss_out
 );
 	reg [5:0] lfsr_latch1, lfsr_next;
 
 	assign lfsr = reset ? 6'd0 : (phi2 ? lfsr_next : lfsr_latch1);
+	assign ss_out = {lfsr_latch1, lfsr_next};
 
 	always @(posedge clk) begin
+		if (ss_wr) begin
+			{lfsr_latch1, lfsr_next} <= ss_in;
+		end else if (!ss_freeze) begin
+			if (phi1)
+				lfsr_next <= {~((lfsr_latch1[1] && ~lfsr_latch1[0]) || ~(lfsr_latch1[1] || ~lfsr_latch1[0])), lfsr_latch1[5:1]};
 
-		if (phi1)
-			lfsr_next <= {~((lfsr_latch1[1] && ~lfsr_latch1[0]) || ~(lfsr_latch1[1] || ~lfsr_latch1[0])), lfsr_latch1[5:1]};
+			if (phi2)
+				lfsr_latch1 <= lfsr;
 
-		if (phi2)
-			lfsr_latch1 <= lfsr;
-
-		if (reset || sys_reset) begin
-			lfsr_latch1 <= 0;
+			if (reset || sys_reset) begin
+				lfsr_latch1 <= 0;
+			end
 		end
 	end
 
@@ -170,18 +178,27 @@ module sr_latch
 	input r,
 	input s,
 	output logic q,
-	output logic q_n
+	output logic q_n,
+	input  logic ss_freeze,
+	input  logic ss_wr,
+	input  logic ss_in,
+	output logic ss_out
 );
 
 	wire i_val = r ? 1'd0 : (s ? 1'd1 : sr_val);
 	logic sr_val, sr_val_n;
 	assign q_n = (r & s) ? 1'd0 : ~q;
 	assign q = i_val;
+	assign ss_out = sr_val;
 
 	always @(posedge clk) begin
-		sr_val <= i_val;
-		if (reset)
-			sr_val <= 1'd0;
+		if (ss_wr)
+			sr_val <= ss_in;
+		else if (!ss_freeze) begin
+			sr_val <= i_val;
+			if (reset)
+				sr_val <= 1'd0;
+		end
 	end
 
 endmodule
@@ -205,22 +222,31 @@ module f_cell
 	input  logic   r_n,
 	input  logic   s_n,
 	output logic   q_n,
-	output logic   q
+	output logic   q,
+	input  logic       ss_freeze,
+	input  logic       ss_wr,
+	input  logic [1:0] ss_in,
+	output logic [1:0] ss_out
 );
 	logic master, slave;
 
 	assign q   = reset ? 1'd0 : (tick ? ~master : slave);
 	assign q_n = ~q;
+	assign ss_out = {master, slave};
 
 	always @(posedge clk) begin
-		if (tick)
-			slave  <= ~master;
-		else
-			master <= ~s_n ? 1'd0 : (~r_n ? 1'd1 : master);
+		if (ss_wr) begin
+			{master, slave} <= ss_in;
+		end else if (!ss_freeze) begin
+			if (tick)
+				slave  <= ~master;
+			else
+				master <= ~s_n ? 1'd0 : (~r_n ? 1'd1 : master);
 
-		if (reset) begin
-			master <= 1'd0;
-			slave  <= 1'd0;
+			if (reset) begin
+				master <= 1'd0;
+				slave  <= 1'd0;
+			end
 		end
 	end
 
@@ -234,11 +260,17 @@ module f_counter_ll
 	input  logic   tick,
 	output clock_t clock,
 	output logic   f1_qn,
-	output logic   f1_q_l
+	output logic   f1_q_l,
+	input  logic       ss_freeze,
+	input  logic       ss_wr,
+	input  logic [4:0] ss_in,
+	output logic [4:0] ss_out
 );
 
 	logic q_left, q_left_n, q_right, q_right_n;
 	logic f1_q_l_l;
+	logic [1:0] fl_ss, fr_ss;
+	logic       ql_ss;
 
 	assign clock.clock = 0; // Edges and clock are unused for the ripple counter low level
 	assign clock.edge_p1 = 0;
@@ -246,6 +278,7 @@ module f_counter_ll
 	assign clock.level_p1 = ~(q_left || q_right);
 	assign clock.level_p2 = ~(q_left_n || q_right_n);
 	assign f1_qn = q_right_n;
+	assign ss_out = {fl_ss, fr_ss, ql_ss};
 
 	f_cell f_left
 	(
@@ -255,7 +288,11 @@ module f_counter_ll
 		.s_n        (q_right),
 		.r_n        (q_right_n),
 		.q          (q_left),
-		.q_n        (q_left_n)
+		.q_n        (q_left_n),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr),
+		.ss_in      (ss_in[4:3]),
+		.ss_out     (fl_ss)
 	);
 
 	f_cell f_right
@@ -266,7 +303,11 @@ module f_counter_ll
 		.s_n        (q_left_n),
 		.r_n        (q_left),
 		.q          (q_right),
-		.q_n        (q_right_n)
+		.q_n        (q_right_n),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr),
+		.ss_in      (ss_in[2:1]),
+		.ss_out     (fr_ss)
 	);
 
 	sr_latch q_1l
@@ -276,7 +317,11 @@ module f_counter_ll
 		.r          (~q_right_n),
 		.s          (reset),
 		.q          (f1_q_l),
-		.q_n        ()
+		.q_n        (),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr),
+		.ss_in      (ss_in[0]),
+		.ss_out     (ql_ss)
 	);
 endmodule
 
@@ -287,22 +332,31 @@ module d_cell
 	input  logic   phi1,
 	input  logic   phi2,
 	input  logic   in,
-	output logic   out
+	output logic   out,
+	input  logic       ss_freeze,
+	input  logic       ss_wr,
+	input  logic [1:0] ss_in,
+	output logic [1:0] ss_out
 );
 	logic out_next, out_latch;
 
 	assign out = reset ? 1'd0 : (phi2 ? out_next : out_latch);
+	assign ss_out = {out_next, out_latch};
 
 	always @(posedge clk) begin
-		if (phi1)
-			out_next <= in;
+		if (ss_wr) begin
+			{out_next, out_latch} <= ss_in;
+		end else if (!ss_freeze) begin
+			if (phi1)
+				out_next <= in;
 
-		if (phi2)
-			out_latch <= out_next;
+			if (phi2)
+				out_latch <= out_next;
 
-		if (reset) begin
-			out_latch <= 0;
-			out_next <= 0;
+			if (reset) begin
+				out_latch <= 0;
+				out_next <= 0;
+			end
 		end
 	end
 endmodule
@@ -313,19 +367,28 @@ module inverter_reg
 	input reset,
 	input set,
 	input in,
-	output out
+	output out,
+	input  logic ss_freeze,
+	input  logic ss_wr,
+	input  logic ss_in,
+	output logic ss_out
 );
 
 	logic inv_latch = 0;
 	// FIXME: I'm treating this as a gate delay since I am using a 14mhz clock for this design,
 	// but with slower clocks, this may need to be continuous to work correctly.
 	assign out = /*set ? in : */inv_latch;
+	assign ss_out = inv_latch;
 
 	always @(posedge clk) begin
-		if (set)
-			inv_latch <= in;
-		if (reset)
-			inv_latch <= 0;
+		if (ss_wr)
+			inv_latch <= ss_in;
+		else if (!ss_freeze) begin
+			if (set)
+				inv_latch <= in;
+			if (reset)
+				inv_latch <= 0;
+		end
 	end
 endmodule
 
@@ -340,7 +403,11 @@ module f_counter
 	output clock_t clock,
 	output logic   f1_qn,
 	output logic   f1_qn_edge,
-	output logic   f1_q_l
+	output logic   f1_q_l,
+	input  logic       ss_freeze,
+	input  logic       ss_wr,
+	input  logic [4:0] ss_in,
+	output logic [4:0] ss_out
 );
 
 // This component re-occurs throughout the design multiple times and contains two
@@ -376,24 +443,29 @@ assign f1_qn_edge = tick_edge && f_count == 3;
 assign f1_qn = (f_count == 0 || f_count == 1);
 assign f1_q_l = reset ? 1'd1 : (~f1_qn ? 1'd0 : f1_qn_reg);
 assign clock.clock = 0; // Clock is unused for ripple counters!!
+assign ss_out = {f_count, old_tick, old_reset, f1_qn_reg};
 
 always_ff @(posedge clk) begin
-	old_tick <= tick;
-	old_reset <= reset;
+	if (ss_wr) begin
+		{f_count, old_tick, old_reset, f1_qn_reg} <= ss_in;
+	end else if (!ss_freeze) begin
+		old_tick <= tick;
+		old_reset <= reset;
 
-	if (tick_edge) begin
-		f_count <= f_count + 1'd1;
+		if (tick_edge) begin
+			f_count <= f_count + 1'd1;
+		end
+
+		if (reset || sys_reset) begin
+			f_count <= reset ? 1'd1 : 2'd0;
+			if (sys_reset) old_tick <= 0;
+			if (reset)
+				f1_qn_reg <= 1;
+		end
+
+		if (~f1_qn)
+			f1_qn_reg <= 0;
 	end
-
-	if (reset || sys_reset) begin
-		f_count <= reset ? 1'd1 : 2'd0;
-		if (sys_reset) old_tick <= 0;
-		if (reset)
-			f1_qn_reg <= 1;
-	end
-
-	if (~f1_qn)
-		f1_qn_reg <= 0;
 
 end
 
@@ -423,7 +495,11 @@ module cpuclk
 		.r      (~(oclk.clock || q_4)),
 		.s      (~(oclk.clock || qn_4)),
 		.q      (q_1),
-		.q_n    (qn_1)
+		.q_n    (qn_1),
+		.ss_freeze (1'b0),
+		.ss_wr  (1'b0),
+		.ss_in  (1'b0),
+		.ss_out ()
 	);
 
 	sr_latch q_2l
@@ -433,7 +509,11 @@ module cpuclk
 		.r      (oclk.clock && q_1),
 		.s      ((oclk.clock && qn_1) || resp0),
 		.q      (q_2),
-		.q_n    (qn_2)
+		.q_n    (qn_2),
+		.ss_freeze (1'b0),
+		.ss_wr  (1'b0),
+		.ss_in  (1'b0),
+		.ss_out ()
 	);
 
 	sr_latch q_3l
@@ -443,7 +523,11 @@ module cpuclk
 		.r      (~(oclk.clock || ~q_3_nor)),
 		.s      (~(oclk.clock || q_3_nor)),
 		.q      (q_3),
-		.q_n    (qn_3)
+		.q_n    (qn_3),
+		.ss_freeze (1'b0),
+		.ss_wr  (1'b0),
+		.ss_in  (1'b0),
+		.ss_out ()
 	);
 
 	sr_latch q_4l
@@ -453,7 +537,11 @@ module cpuclk
 		.r      (oclk.clock && q_3),
 		.s      ((oclk.clock && qn_3) || resp0),
 		.q      (q_4),
-		.q_n    (qn_4)
+		.q_n    (qn_4),
+		.ss_freeze (1'b0),
+		.ss_wr  (1'b0),
+		.ss_in  (1'b0),
+		.ss_out ()
 	);
 endmodule
 
@@ -478,7 +566,11 @@ module clockgen
 	// there is no path from pext_* to here - which is what breaks the
 	// pext -> pclk -> phase controller -> pext ring. See the TIA phi*_gen pins.
 	output logic   pclk_gen_edge_p1,
-	output logic   pclk_gen_edge_p2
+	output logic   pclk_gen_edge_p2,
+	input  logic        ss_freeze,
+	input  logic        ss_wr,
+	input  logic [10:0] ss_in,
+	output logic [10:0] ss_out
 );
 
 parameter PHI2_EXT = 0;
@@ -513,6 +605,9 @@ assign pclk.level_p2 = pclk_clock;
 
 clock_t hclk_ll, hclk_hl;
 
+logic [4:0] hclk_ss;
+assign ss_out = {oclk_tog, oclk_clock, pclk_div, pclk_clock, hclk_ss};
+
 f_counter hclk_counter
 (
 	.clk        (clk),
@@ -522,7 +617,11 @@ f_counter hclk_counter
 	.clock      (hclk),
 	.f1_qn      (),
 	.f1_qn_edge (),
-	.f1_q_l     (rsynl)
+	.f1_q_l     (rsynl),
+	.ss_freeze  (ss_freeze),
+	.ss_wr      (ss_wr),
+	.ss_in      (ss_in[4:0]),
+	.ss_out     (hclk_ss)
 );
 
 wire resp0 = (hclk.level_p2 && rsynd) || reset;
@@ -541,36 +640,40 @@ wire resp0 = (hclk.level_p2 && rsynd) || reset;
 assign phi0_ll = 0;
 
 always_ff @(posedge clk) begin : phi0_gen
-	// Oscillator Clock
-	if (ce) begin
-		oclk_tog <= ~oclk_tog;
-	end
+	if (ss_wr) begin
+		{oclk_tog, oclk_clock, pclk_div, pclk_clock} <= ss_in[10:5];
+	end else if (!ss_freeze) begin
+		// Oscillator Clock
+		if (ce) begin
+			oclk_tog <= ~oclk_tog;
+		end
 
-	if (oclk.edge_p2) begin
-		oclk_clock <= 1;
-	end else if (oclk.edge_p1) begin
-		oclk_clock <= 0;
-	end
+		if (oclk.edge_p2) begin
+			oclk_clock <= 1;
+		end else if (oclk.edge_p1) begin
+			oclk_clock <= 0;
+		end
 
-	// CPU Clock
-	if (pclk_edge) begin
-		pclk_div <= (pclk_div == 5) ? 3'd0 : pclk_div + 1'd1;
-	end
+		// CPU Clock
+		if (pclk_edge) begin
+			pclk_div <= (pclk_div == 5) ? 3'd0 : pclk_div + 1'd1;
+		end
 
-	if (pclk.edge_p2)
-		pclk_clock <= 1'b1;
-	else if (pclk.edge_p1)
-		pclk_clock <= 1'b0;
+		if (pclk.edge_p2)
+			pclk_clock <= 1'b1;
+		else if (pclk.edge_p1)
+			pclk_clock <= 1'b0;
 
-	if (hclk.edge_p2 && rsynd) begin
-		pclk_div <= 3'd2;
-	end
+		if (hclk.edge_p2 && rsynd) begin
+			pclk_div <= 3'd2;
+		end
 
-	if (reset) begin
-		pclk_div <= 3'd4;
-		oclk_tog <= 0;
-		oclk_clock <= '0;
-		pclk_clock <= 0;
+		if (reset) begin
+			pclk_div <= 3'd4;
+			oclk_tog <= 0;
+			oclk_clock <= '0;
+			pclk_clock <= 0;
+		end
 	end
 end
 
@@ -594,7 +697,11 @@ module horiz_gen
 	output logic aud1,
 	output logic shb,
 	output logic rhb,
-	output logic rsynd
+	output logic rsynd,
+	input  logic        ss_freeze,
+	input  logic        ss_wr,
+	input  logic [30:0] ss_in,
+	output logic [30:0] ss_out
 );
 
 	logic [5:0] lfsr;
@@ -604,10 +711,14 @@ module horiz_gen
 	logic aud1_l, aud2_l;
 	logic rhs_d;
 	logic hblank_n, hgap_n;
+	logic [11:0] lfsr_ss;
+	logic        sec_ss, rsynd_ss, shb_ss;
+	logic [1:0]  aud1_ss, aud2_ss, rhs_ss, hsync_ss, hblank_ss, hgap_ss, cb_ss, cnt_ss;
 	
 	assign aud0 = aud1_l;
 	assign aud1 = aud2_l;
 	wire eer = (ehb || rsynl || err);
+	assign ss_out = {lfsr_ss, sec_ss, rsynd_ss, shb_ss, aud1_ss, aud2_ss, rhs_ss, hsync_ss, hblank_ss, hgap_ss, cb_ss, cnt_ss};
 	
 	lfsr_6 timing_lfsr
 	(
@@ -616,7 +727,11 @@ module horiz_gen
 		.phi2      (hclk.level_p2),
 		.reset     (shb || rst),
 		.sys_reset (rst),
-		.lfsr      (lfsr)
+		.lfsr      (lfsr),
+		.ss_freeze (ss_freeze),
+		.ss_wr     (ss_wr),
+		.ss_in     (ss_in[30:19]),
+		.ss_out    (lfsr_ss)
 	);
 
 	always_comb begin
@@ -641,11 +756,15 @@ module horiz_gen
 		.r      (sec),
 		.s      (shb),
 		.q      (sec_latch),
-		.q_n    (sec_latch_n)
+		.q_n    (sec_latch_n),
+		.ss_freeze (ss_freeze),
+		.ss_wr  (ss_wr),
+		.ss_in  (ss_in[18]),
+		.ss_out (sec_ss)
 	);
 
-	inverter_reg rsynd_ir(clk, rst, hclk.level_p1, eer, rsynd);
-	inverter_reg shb_ir(clk, rst, hclk.level_p2, rsynd, shb);
+	inverter_reg rsynd_ir(clk, rst, hclk.level_p1, eer, rsynd, ss_freeze, ss_wr, ss_in[17], rsynd_ss);
+	inverter_reg shb_ir(clk, rst, hclk.level_p2, rsynd, shb, ss_freeze, ss_wr, ss_in[16], shb_ss);
 
 	d_cell aud1_d
 	(
@@ -654,7 +773,11 @@ module horiz_gen
 		.phi1       (hclk.level_p1),
 		.phi2       (hclk.level_p2),
 		.in         (shb || lrhb),
-		.out        (aud1_l)
+		.out        (aud1_l),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr),
+		.ss_in      (ss_in[15:14]),
+		.ss_out     (aud1_ss)
 	);
 
 	d_cell aud2_d
@@ -664,7 +787,11 @@ module horiz_gen
 		.phi1       (hclk.level_p1),
 		.phi2       (hclk.level_p2),
 		.in         (rhs || cnt),
-		.out        (aud2_l)
+		.out        (aud2_l),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr),
+		.ss_in      (ss_in[13:12]),
+		.ss_out     (aud2_ss)
 	);
 
 	d_cell rhs_db
@@ -674,7 +801,11 @@ module horiz_gen
 		.phi1       (hclk.level_p1),
 		.phi2       (hclk.level_p2),
 		.in         (rhs),
-		.out        (rhs_d)
+		.out        (rhs_d),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr),
+		.ss_in      (ss_in[11:10]),
+		.ss_out     (rhs_ss)
 	);
 
 	d_cell hsync_dl
@@ -684,7 +815,11 @@ module horiz_gen
 		.phi1       (hclk.level_p1),
 		.phi2       (hclk.level_p2),
 		.in         (hsync || shs),
-		.out        (hsync)
+		.out        (hsync),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr),
+		.ss_in      (ss_in[9:8]),
+		.ss_out     (hsync_ss)
 	);
 
 	wire hb_1a = sec_latch && rhb;
@@ -697,7 +832,11 @@ module horiz_gen
 		.phi1       (hclk.level_p1),
 		.phi2       (hclk.level_p2),
 		.in         (hblank_n || hb_1a || hb_1b),
-		.out        (hblank_n)
+		.out        (hblank_n),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr),
+		.ss_in      (ss_in[7:6]),
+		.ss_out     (hblank_ss)
 	);
 
 	assign hblank = ~hblank_n;
@@ -709,7 +848,11 @@ module horiz_gen
 		.phi1       (hclk.level_p1),
 		.phi2       (hclk.level_p2),
 		.in         (hgap_n || rhb),
-		.out        (hgap_n)
+		.out        (hgap_n),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr),
+		.ss_in      (ss_in[5:4]),
+		.ss_out     (hgap_ss)
 	);
 
 	assign hgap = ~hgap_n;
@@ -721,7 +864,11 @@ module horiz_gen
 		.phi1       (hclk.level_p1),
 		.phi2       (hclk.level_p2),
 		.in         (CB || rcb),
-		.out        (CB)
+		.out        (CB),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr),
+		.ss_in      (ss_in[3:2]),
+		.ss_out     (cb_ss)
 	);
 
 	d_cell cnt_d
@@ -731,7 +878,11 @@ module horiz_gen
 		.phi1       (hclk.level_p1),
 		.phi2       (hclk.level_p2),
 		.in         (cnt),
-		.out        (cntd)
+		.out        (cntd),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr),
+		.ss_in      (ss_in[1:0]),
+		.ss_out     (cnt_ss)
 	);
 
 endmodule
@@ -756,14 +907,20 @@ module hmove_gen
 	output logic       p1_mclk,
 	output logic       m0_mclk,
 	output logic       m1_mclk,
-	output logic       bl_mclk
+	output logic       bl_mclk,
+	input  logic        ss_freeze,
+	input  logic        ss_wr,
+	input  logic [17:0] ss_in,
+	output logic [17:0] ss_out
 );
 	logic [1:0] p0ec, p1ec, m0ec, m1ec, blec;
 	logic [3:0] hmove_cnt;
 	logic sec_1, sec_0;
 	logic hmove_latch;
+	logic hmove_l_ss, s0_ss, sec_ss, sec1_ss;
 
 	wire [3:0] hmc_uns = {~hmove_cnt[3], hmove_cnt[2:0]};
+	assign ss_out = {hmove_cnt, p0ec, p1ec, m0ec, m1ec, blec, hmove_l_ss, s0_ss, sec_ss, sec1_ss};
 
 	assign p0_mclk = (p0ec[1] && hclk.level_p1);
 	assign p1_mclk = (p1ec[1] && hclk.level_p1);
@@ -778,39 +935,47 @@ module hmove_gen
 		.r      (sec_1),
 		.s      (hmove),
 		.q      (hmove_latch),
-		.q_n    ()
+		.q_n    (),
+		.ss_freeze (ss_freeze),
+		.ss_wr  (ss_wr),
+		.ss_in  (ss_in[3]),
+		.ss_out (hmove_l_ss)
 	);
 
-	inverter_reg s0_ir(clk, reset, hclk.level_p1, hmove_latch, sec_0);
-	inverter_reg sec_ir(clk, reset, hclk.level_p2, sec_0, sec);
-	inverter_reg sec1_ir(clk, reset, hclk.level_p1, sec, sec_1);
+	inverter_reg s0_ir(clk, reset, hclk.level_p1, hmove_latch, sec_0, ss_freeze, ss_wr, ss_in[2], s0_ss);
+	inverter_reg sec_ir(clk, reset, hclk.level_p2, sec_0, sec, ss_freeze, ss_wr, ss_in[1], sec_ss);
+	inverter_reg sec1_ir(clk, reset, hclk.level_p1, sec, sec_1, ss_freeze, ss_wr, ss_in[0], sec1_ss);
 
 	always @(posedge clk) begin : hmove_block
-		if (hclk.edge_p2) begin
-			if (sec || |hmove_cnt)
-				hmove_cnt <= hmove_cnt + 1'd1;
-			{p0ec[1], p1ec[1], m0ec[1], m1ec[1], blec[1]} <= {p0ec[0], p1ec[0], m0ec[0], m1ec[0], blec[0]};
-		end
+		if (ss_wr) begin
+			{hmove_cnt, p0ec, p1ec, m0ec, m1ec, blec} <= ss_in[17:4];
+		end else if (!ss_freeze) begin
+			if (hclk.edge_p2) begin
+				if (sec || |hmove_cnt)
+					hmove_cnt <= hmove_cnt + 1'd1;
+				{p0ec[1], p1ec[1], m0ec[1], m1ec[1], blec[1]} <= {p0ec[0], p1ec[0], m0ec[0], m1ec[0], blec[0]};
+			end
 
-		if (hclk.level_p1) begin
-			// Arm each extra-clock latch once; SEC spans two modelled phase windows.
-			if (sec && ~sec_1)
-				{p0ec[0], p1ec[0], m0ec[0], m1ec[0], blec[0]} <= 5'b11111;
-			if (p0_m[3:0] == hmc_uns)
-				p0ec[0] <= 0;
-			if (p1_m[3:0] == hmc_uns)
-				p1ec[0] <= 0;
-			if (m0_m[3:0] == hmc_uns)
-				m0ec[0] <= 0;
-			if (m1_m[3:0] == hmc_uns)
-				m1ec[0] <= 0;
-			if (bl_m[3:0] == hmc_uns)
-				blec[0] <= 0;
-		end
+			if (hclk.level_p1) begin
+				// Arm each extra-clock latch once; SEC spans two modelled phase windows.
+				if (sec && ~sec_1)
+					{p0ec[0], p1ec[0], m0ec[0], m1ec[0], blec[0]} <= 5'b11111;
+				if (p0_m[3:0] == hmc_uns)
+					p0ec[0] <= 0;
+				if (p1_m[3:0] == hmc_uns)
+					p1ec[0] <= 0;
+				if (m0_m[3:0] == hmc_uns)
+					m0ec[0] <= 0;
+				if (m1_m[3:0] == hmc_uns)
+					m1ec[0] <= 0;
+				if (bl_m[3:0] == hmc_uns)
+					blec[0] <= 0;
+			end
 
-		if (reset) begin
-			{p0ec, p1ec, m0ec, m1ec, blec} <= 10'd0;
-			hmove_cnt <= 0;
+			if (reset) begin
+				{p0ec, p1ec, m0ec, m1ec, blec} <= 10'd0;
+				hmove_cnt <= 0;
+			end
 		end
 	end
 
@@ -829,7 +994,11 @@ module playfield
 	input         cnt,     // center signal, high means right half
 	input         rhb,     // Reset HBlank signal
 	input [19:0]  pfc,     // Combined playfield registers
-	output logic  pf       // Playfield graphics
+	output logic  pf,      // Playfield graphics
+	input  logic        ss_freeze,
+	input  logic        ss_wr,
+	input  logic [14:0] ss_in,
+	output logic [14:0] ss_out
 );
 
 	logic [4:0] pf_index, pf_next, pf_latch2, pf_latch1;
@@ -867,6 +1036,10 @@ module playfield
 
 	assign pf_1 = pf_bits[index_lut[pf_index]];
 
+	logic [1:0] pf_out_ss;
+	logic       dir_ss, pf1_ss, pf2_ss;
+	assign ss_out = {pf_latch1, pf_latch2, pf_out_ss, dir_ss, pf1_ss, pf2_ss};
+
 	f_cell pf_out
 	(
 		.clk        (clk),
@@ -875,7 +1048,11 @@ module playfield
 		.s_n        (~pf_3),
 		.r_n        (pf_3),
 		.q          (pf),
-		.q_n        ()
+		.q_n        (),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr),
+		.ss_in      (ss_in[4:3]),
+		.ss_out     (pf_out_ss)
 	);
 
 	sr_latch dir_l
@@ -885,19 +1062,27 @@ module playfield
 		.r          (pf_reset),
 		.s          (pf_reflect),
 		.q          (dir),
-		.q_n        ()
+		.q_n        (),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr),
+		.ss_in      (ss_in[2]),
+		.ss_out     (dir_ss)
 	);
 
-	inverter_reg pf1_ir(clk, reset, hclk.level_p1, pf_1, pf_2);
-	inverter_reg pf2_ir(clk, reset, hclk.level_p2, pf_2, pf_3);
+	inverter_reg pf1_ir(clk, reset, hclk.level_p1, pf_1, pf_2, ss_freeze, ss_wr, ss_in[1], pf1_ss);
+	inverter_reg pf2_ir(clk, reset, hclk.level_p2, pf_2, pf_3, ss_freeze, ss_wr, ss_in[0], pf2_ss);
 
 	always @(posedge clk) begin : pf_block
-		if (hclk.level_p1) begin
-			pf_latch1 <= pf_next;
-		end
+		if (ss_wr) begin
+			{pf_latch1, pf_latch2} <= ss_in[14:5];
+		end else if (!ss_freeze) begin
+			if (hclk.level_p1) begin
+				pf_latch1 <= pf_next;
+			end
 
-		if (hclk.level_p2) begin
-			pf_latch2 <= pf_latch1;
+			if (hclk.level_p2) begin
+				pf_latch2 <= pf_latch1;
+			end
 		end
 	end
 
@@ -910,7 +1095,11 @@ module object_tick
 	input reset,
 	input motck,
 	input ec,
-	output tick
+	output tick,
+	input  logic       ss_freeze,
+	input  logic       ss_wr,
+	input  logic [1:0] ss_in,
+	output logic [1:0] ss_out
 );
 	// The reason for signal this centers around an analog delay of around 21ns which causes an
 	// extra clock edge to form if the hmove counter is glitched into remaining on during non-hblank
@@ -920,12 +1109,17 @@ module object_tick
 
 	wire edge_miss = (old_motck && ~motck) && (~old_ec && ec);
 	assign tick = (motck || ec) && ~edge_miss;
+	assign ss_out = {old_motck, old_ec};
 	always @(posedge clk) begin
-		old_motck <= motck;
-		old_ec <= ec;
-		if (reset) begin
-			old_motck <= 0;
-			old_ec <= 0;
+		if (ss_wr) begin
+			{old_motck, old_ec} <= ss_in;
+		end else if (!ss_freeze) begin
+			old_motck <= motck;
+			old_ec <= ec;
+			if (reset) begin
+				old_motck <= 0;
+				old_ec <= 0;
+			end
 		end
 	end
 
@@ -945,7 +1139,11 @@ module ball
 	input       blen_o,      // Ball enable register (last)
 	input       blvd,        // Ball vdel
 	input [1:0] blsiz,       // Ball size register
-	output      bl           // Ball graphics output
+	output      bl,          // Ball graphics output
+	input  logic        ss_freeze,
+	input  logic        ss_wr,
+	input  logic [24:0] ss_in,
+	output logic [24:0] ss_out
 );
 	clock_t objclk;
 
@@ -953,9 +1151,13 @@ module ball
 	logic [5:0] lfsr;
 	logic fc1_qn;
 	logic q_or_res;
+	logic [1:0]  tick_ss, out_ss, o1_ss, o2_ss;
+	logic [4:0]  cnt_ss;
+	logic [11:0] lfsr_ss;
 
 	wire object_tick;
 	wire object_reset = (lfsr == 6'b111111 || lfsr == 6'b101101 || q_or_res);
+	assign ss_out = {tick_ss, cnt_ss, lfsr_ss, out_ss, o1_ss, o2_ss};
 
 	object_tick bl_tick
 	(
@@ -963,7 +1165,11 @@ module ball
 		.reset      (reset),
 		.motck      (motck),
 		.ec         (blec),
-		.tick       (object_tick)
+		.tick       (object_tick),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr),
+		.ss_in      (ss_in[24:23]),
+		.ss_out     (tick_ss)
 	);
 
 	f_counter_ll object_counter
@@ -974,7 +1180,11 @@ module ball
 		.tick       (object_tick),
 		.clock      (objclk),
 		.f1_qn      (fc1_qn),
-		.f1_q_l     (q_or_res)
+		.f1_q_l     (q_or_res),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr),
+		.ss_in      (ss_in[22:18]),
+		.ss_out     (cnt_ss)
 	);
 
 	lfsr_6 object_lfsr
@@ -984,7 +1194,11 @@ module ball
 		.phi2      (objclk.level_p2),
 		.reset     (~d1l_1[1]),
 		.sys_reset (reset),
-		.lfsr      (lfsr)
+		.lfsr      (lfsr),
+		.ss_freeze (ss_freeze),
+		.ss_wr     (ss_wr),
+		.ss_in     (ss_in[17:6]),
+		.ss_out    (lfsr_ss)
 	);
 
 	wire gr1  = ~((~blvd && blen) || (blvd && blen_o));
@@ -1002,7 +1216,11 @@ module ball
 		.s_n        (gr5),
 		.r_n        (~gr5),
 		.q          (bl),
-		.q_n        ()
+		.q_n        (),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr),
+		.ss_in      (ss_in[5:4]),
+		.ss_out     (out_ss)
 	);
 
 	d_cell obj_1
@@ -1012,7 +1230,11 @@ module ball
 		.phi1       (objclk.level_p1),
 		.phi2       (objclk.level_p2),
 		.in         (~object_reset),
-		.out        (d1l_1[1])
+		.out        (d1l_1[1]),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr),
+		.ss_in      (ss_in[3:2]),
+		.ss_out     (o1_ss)
 	);
 
 	d_cell obj_2
@@ -1022,7 +1244,11 @@ module ball
 		.phi1       (objclk.level_p1),
 		.phi2       (objclk.level_p2),
 		.in         (d1l_1[1]),
-		.out        (d1l_2[1])
+		.out        (d1l_2[1]),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr),
+		.ss_in      (ss_in[1:0]),
+		.ss_out     (o2_ss)
 	);
 
 endmodule
@@ -1038,7 +1264,11 @@ module missile
 	input       mre,        // Missile reset signal
 	input       men,        // Missile enable register
 	input [5:0] nusiz,      // Player/missile size
-	output      m           // Missile graphics output
+	output      m,          // Missile graphics output
+	input  logic        ss_freeze,
+	input  logic        ss_wr,
+	input  logic [26:0] ss_in,
+	output logic [26:0] ss_out
 );
 
 	clock_t objclk;
@@ -1047,6 +1277,9 @@ module missile
 	logic [5:0] lfsr;
 	logic fc1_qn;
 	logic or_d;
+	logic [1:0]  tick_ss, out_ss, o1_ss, o2_ss, o3_ss;
+	logic [4:0]  cnt_ss;
+	logic [11:0] lfsr_ss;
 
 	wire object_tick;
 	wire [1:0] m_size_n = ~nusiz[5:4];
@@ -1057,6 +1290,7 @@ module missile
 		((lfsr == 6'b111000) && ((ns_sel == 3'b001) || (ns_sel == 3'b011))) ||
 		((lfsr == 6'b101111) && ((ns_sel == 3'b011) || (ns_sel == 3'b010)   || (ns_sel == 3'b110))) ||
 		((lfsr == 6'b111001) && ((ns_sel == 3'b100) || (ns_sel == 3'b110)));
+	assign ss_out = {tick_ss, cnt_ss, lfsr_ss, out_ss, o1_ss, o2_ss, o3_ss};
 
 	object_tick m_tick
 	(
@@ -1064,7 +1298,11 @@ module missile
 		.reset      (reset),
 		.motck      (motck),
 		.ec         (mec),
-		.tick       (object_tick)
+		.tick       (object_tick),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr),
+		.ss_in      (ss_in[26:25]),
+		.ss_out     (tick_ss)
 	);
 
 	f_counter_ll object_counter
@@ -1075,7 +1313,11 @@ module missile
 		.tick       (object_tick),
 		.clock      (objclk),
 		.f1_qn      (fc1_qn),
-		.f1_q_l     (q_or_res)
+		.f1_q_l     (q_or_res),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr),
+		.ss_in      (ss_in[24:20]),
+		.ss_out     (cnt_ss)
 	);
 
 	lfsr_6 object_lfsr
@@ -1085,7 +1327,11 @@ module missile
 		.phi2      (objclk.level_p2),
 		.reset     (or_d),
 		.sys_reset (reset),
-		.lfsr      (lfsr)
+		.lfsr      (lfsr),
+		.ss_freeze (ss_freeze),
+		.ss_wr     (ss_wr),
+		.ss_in     (ss_in[19:8]),
+		.ss_out    (lfsr_ss)
 	);
 
 	wire mg1  = ~(fc1_qn || m_size_n[0]);
@@ -1102,7 +1348,11 @@ module missile
 		.s_n        (mg4),
 		.r_n        (~mg4),
 		.q          (m),
-		.q_n        ()
+		.q_n        (),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr),
+		.ss_in      (ss_in[7:6]),
+		.ss_out     (out_ss)
 	);
 
 	d_cell obj_1
@@ -1112,7 +1362,11 @@ module missile
 		.phi1       (objclk.level_p1),
 		.phi2       (objclk.level_p2),
 		.in         (object_reset),
-		.out        (or_d)
+		.out        (or_d),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr),
+		.ss_in      (ss_in[5:4]),
+		.ss_out     (o1_ss)
 	);
 
 	d_cell obj_2
@@ -1122,7 +1376,11 @@ module missile
 		.phi1       (objclk.level_p1),
 		.phi2       (objclk.level_p2),
 		.in         (~object_draw),
-		.out        (d1l_1[1])
+		.out        (d1l_1[1]),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr),
+		.ss_in      (ss_in[3:2]),
+		.ss_out     (o2_ss)
 	);
 
 	d_cell obj_3
@@ -1132,7 +1390,11 @@ module missile
 		.phi1       (objclk.level_p1),
 		.phi2       (objclk.level_p2),
 		.in         (d1l_1[1]),
-		.out        (d1l_2[1])
+		.out        (d1l_2[1]),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr),
+		.ss_in      (ss_in[1:0]),
+		.ss_out     (o3_ss)
 	);
 
 endmodule
@@ -1153,7 +1415,11 @@ module player
 	input [7:0] grpnew,     // Player graphic (new)
 	input [7:0] grpold,     // Player graphic (delayed)
 	output      msrst,      // Missile to player reset signal
-	output      p           // Player graphics output
+	output      p,          // Player graphics output
+	input  logic        ss_freeze,
+	input  logic        ss_wr,
+	input  logic [36:0] ss_in,
+	output logic [36:0] ss_out
 );
 	clock_t objclk;
 
@@ -1167,6 +1433,9 @@ module player
 	logic go_n;
 	logic or_d;
 	logic [2:0] gs;
+	logic [1:0]  tick_ss, out_ss, rst_ss, strt_ss, fst_ss, ena_ss, go_ss, psc1_ss, psc2_ss, psc3_ss;
+	logic [4:0]  cnt_ss;
+	logic [11:0] lfsr_ss;
 
 	wire object_tick;
 	wire [2:0] ns_sel = nusiz[2:0];
@@ -1185,6 +1454,7 @@ module player
 	wire start_stop = ~(start_n && stop);
 	wire newgrp = grpnew[gs];
 	wire oldgrp = grpold[gs];
+	assign ss_out = {tick_ss, cnt_ss, lfsr_ss, out_ss, rst_ss, strt_ss, fst_ss, ena_ss, go_ss, psc1_ss, psc2_ss, psc3_ss};
 
 	assign msrst = ~(fstob || ena_n || object_tick || f_psc3_q || f_psc2_q || f_psc1_q_n || ~m2pr);
 	assign gs[0] = ~((pref && f_psc1_q_n) || (~pref && f_psc1_q));
@@ -1197,7 +1467,11 @@ module player
 		.reset      (reset),
 		.motck      (motck),
 		.ec         (pec),
-		.tick       (object_tick)
+		.tick       (object_tick),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr),
+		.ss_in      (ss_in[36:35]),
+		.ss_out     (tick_ss)
 	);
 
 	f_counter_ll object_counter
@@ -1208,7 +1482,11 @@ module player
 		.tick       (object_tick),
 		.clock      (objclk),
 		.f1_qn      (fc1_qn),
-		.f1_q_l     (q_or_res)
+		.f1_q_l     (q_or_res),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr),
+		.ss_in      (ss_in[34:30]),
+		.ss_out     (cnt_ss)
 	);
 
 	lfsr_6 object_lfsr
@@ -1218,7 +1496,11 @@ module player
 		.phi2      (objclk.level_p2),
 		.reset     (or_d),
 		.sys_reset (reset),
-		.lfsr      (lfsr)
+		.lfsr      (lfsr),
+		.ss_freeze (ss_freeze),
+		.ss_wr     (ss_wr),
+		.ss_in     (ss_in[29:18]),
+		.ss_out    (lfsr_ss)
 	);
 
 	wire pl_1a = ~(go_n || ~oldgrp || ~pvdel);
@@ -1233,7 +1515,11 @@ module player
 		.s_n        (pl_2),
 		.r_n        (~pl_2),
 		.q          (p),
-		.q_n        ()
+		.q_n        (),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr),
+		.ss_in      (ss_in[17:16]),
+		.ss_out     (out_ss)
 	);
 
 	d_cell obj_reset
@@ -1243,7 +1529,11 @@ module player
 		.phi1       (objclk.level_p1),
 		.phi2       (objclk.level_p2),
 		.in         (object_reset),
-		.out        (or_d)
+		.out        (or_d),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr),
+		.ss_in      (ss_in[15:14]),
+		.ss_out     (rst_ss)
 	);
 
 	d_cell obj_start
@@ -1253,7 +1543,11 @@ module player
 		.phi1       (objclk.level_p1),
 		.phi2       (objclk.level_p2),
 		.in         (~object_draw),
-		.out        (start_n)
+		.out        (start_n),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr),
+		.ss_in      (ss_in[13:12]),
+		.ss_out     (strt_ss)
 	);
 
 	d_cell obj_fstob
@@ -1263,7 +1557,11 @@ module player
 		.phi1       (objclk.level_p1),
 		.phi2       (objclk.level_p2),
 		.in         (fstob || object_fstob),
-		.out        (fstob)
+		.out        (fstob),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr),
+		.ss_in      (ss_in[11:10]),
+		.ss_out     (fst_ss)
 	);
 
 	f_cell f_ena
@@ -1274,7 +1572,11 @@ module player
 		.s_n        (count_n),
 		.r_n        (~count_n),
 		.q          (),
-		.q_n        (ena_n)
+		.q_n        (ena_n),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr),
+		.ss_in      (ss_in[9:8]),
+		.ss_out     (ena_ss)
 	);
 
 	f_cell f_go
@@ -1285,7 +1587,11 @@ module player
 		.s_n        (ena_n || start_n),
 		.r_n        (ena_n || start_stop),
 		.q          (),
-		.q_n        (go_n)
+		.q_n        (go_n),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr),
+		.ss_in      (ss_in[7:6]),
+		.ss_out     (go_ss)
 	);
 
 	wire ena_n_or_go_n = (ena_n || go_n);
@@ -1298,7 +1604,11 @@ module player
 		.s_n        (ena_n_or_go_n || f_psc1_q),
 		.r_n        (ena_n_or_go_n || f_psc1_q_n),
 		.q          (f_psc1_q),
-		.q_n        (f_psc1_q_n)
+		.q_n        (f_psc1_q_n),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr),
+		.ss_in      (ss_in[5:4]),
+		.ss_out     (psc1_ss)
 	);
 
 	wire ena_n_or_go_2 = (ena_n_or_go_n || f_psc1_q_n);
@@ -1311,7 +1621,11 @@ module player
 		.s_n        (ena_n_or_go_2 || f_psc2_q),
 		.r_n        (ena_n_or_go_2 || f_psc2_q_n),
 		.q          (f_psc2_q),
-		.q_n        (f_psc2_q_n)
+		.q_n        (f_psc2_q_n),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr),
+		.ss_in      (ss_in[3:2]),
+		.ss_out     (psc2_ss)
 	);
 
 	wire ena_n_or_go_3 = (ena_n_or_go_2 || f_psc2_q_n);
@@ -1324,7 +1638,11 @@ module player
 		.s_n        (ena_n_or_go_3 || f_psc3_q),
 		.r_n        (ena_n_or_go_3 || f_psc3_q_n),
 		.q          (f_psc3_q),
-		.q_n        (f_psc3_q_n)
+		.q_n        (f_psc3_q_n),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr),
+		.ss_in      (ss_in[1:0]),
+		.ss_out     (psc3_ss)
 	);
 
 endmodule
@@ -1343,7 +1661,11 @@ module priority_encoder
 	input           cntd,
 	input           pfp,
 	input           score,
-	output [3:0]    col_select // {bk, pf, p1, p0}
+	output [3:0]    col_select, // {bk, pf, p1, p0}
+	input  logic    ss_freeze,
+	input  logic    ss_wr,
+	input  logic    ss_in,
+	output logic    ss_out
 );
 
 	// Normal priority:
@@ -1367,11 +1689,15 @@ module priority_encoder
 	sr_latch center_delayed
 	(
 		.clk    (clk),
-		.reset  (),
+		.reset  (1'b0),
 		.r      (blank),
 		.s      (cntd),
 		.q      (rs_q),
-		.q_n    (rs_qn)
+		.q_n    (rs_qn),
+		.ss_freeze (ss_freeze),
+		.ss_wr  (ss_wr),
+		.ss_in  (ss_in),
+		.ss_out (ss_out)
 	);
 
 	wire score_n = ~score;
@@ -1404,7 +1730,11 @@ module audio_channel
 	input  [3:0]    volume,
 	input  [4:0]    freq,
 	input  [3:0]    audc,
-	output [3:0]    audio
+	output [3:0]    audio,
+	input  logic        ss_freeze,
+	input  logic        ss_wr,
+	input  logic [31:0] ss_in,
+	output logic [31:0] ss_out
 );
 
 	// Audio is quite a lot of convoluted wide nors and odd shifting, so
@@ -1434,12 +1764,16 @@ module audio_channel
 	logic pulse3_q, pulse2_q, pulse1_q, pulse0_q;
 	logic pulse3_qn, pulse2_qn, pulse1_qn, pulse0_qn;
 
+	logic fd1_ss, fd2_ss, n0_ss, nr2_ss;
+	logic [1:0] p3_ss, p2_ss, p1_ss, p0_ss;
+	assign ss_out = {freq_next, freq_latch, noise_next, noise_latch, fd1_ss, fd2_ss, n0_ss, nr2_ss, p3_ss, p2_ss, p1_ss, p0_ss};
+
 	// Frequency divider area logic
 	assign freq_div = (aud1 ? (~freq_div2 ? 5'd0 : freq_next) : freq_latch);
 	assign freq_match = (freq == freq_div);
 
-	inverter_reg freq_div01(clk, reset, aud0, ~freq_match, freq_div1);
-	inverter_reg freq_div02(clk, reset, aud1, freq_div1, freq_div2);
+	inverter_reg freq_div01(clk, reset, aud0, ~freq_match, freq_div1, ss_freeze, ss_wr, ss_in[11], fd1_ss);
+	inverter_reg freq_div02(clk, reset, aud1, freq_div1, freq_div2, ss_freeze, ss_wr, ss_in[10], fd2_ss);
 
 	assign T1 = ~|{~aud0, freq_div2};
 	assign T2 = ~|{~aud1, freq_div1};
@@ -1478,8 +1812,8 @@ module audio_channel
 	assign pulse_wnor_1 = ~|{pulse3_qn, pulse2_q, pulse1_qn, pulse0_q};
 	assign pulse_wnor_2 = ~|{pulse3_q, pulse2_q, pulse1_q};
 
-	inverter_reg noise0_latch(clk, reset, T1, ~noise[0], noise0_latch_n);
-	inverter_reg nor2_l(clk, reset, T1, nor2, nor2_latch);
+	inverter_reg noise0_latch(clk, reset, T1, ~noise[0], noise0_latch_n, ss_freeze, ss_wr, ss_in[9], n0_ss);
+	inverter_reg nor2_l(clk, reset, T1, nor2, nor2_latch, ss_freeze, ss_wr, ss_in[8], nr2_ss);
 
 	wire pulse_clock = ~|{~T2, nor2_latch};
 
@@ -1493,7 +1827,11 @@ module audio_channel
 		.s_n        (~pulse_bit),
 		.r_n        (pulse_bit),
 		.q          (pulse3_q),
-		.q_n        (pulse3_qn)
+		.q_n        (pulse3_qn),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr),
+		.ss_in      (ss_in[7:6]),
+		.ss_out     (p3_ss)
 	);
 	f_cell pulse_2
 	(
@@ -1503,7 +1841,11 @@ module audio_channel
 		.s_n        (pulse3_q),
 		.r_n        (pulse3_qn),
 		.q          (pulse2_q),
-		.q_n        (pulse2_qn)
+		.q_n        (pulse2_qn),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr),
+		.ss_in      (ss_in[5:4]),
+		.ss_out     (p2_ss)
 	);
 	f_cell pulse_1
 	(
@@ -1513,7 +1855,11 @@ module audio_channel
 		.s_n        (pulse2_q),
 		.r_n        (pulse2_qn),
 		.q          (pulse1_q),
-		.q_n        (pulse1_qn)
+		.q_n        (pulse1_qn),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr),
+		.ss_in      (ss_in[3:2]),
+		.ss_out     (p1_ss)
 	);
 	f_cell pulse_0
 	(
@@ -1523,27 +1869,33 @@ module audio_channel
 		.s_n        (pulse1_q),
 		.r_n        (pulse1_qn),
 		.q          (pulse0_q),
-		.q_n        (pulse0_qn)
+		.q_n        (pulse0_qn),
+		.ss_freeze  (ss_freeze),
+		.ss_wr      (ss_wr),
+		.ss_in      (ss_in[1:0]),
+		.ss_out     (p0_ss)
 	);
 
 	always_ff @(posedge clk) begin
+		if (ss_wr) begin
+			{freq_next, freq_latch, noise_next, noise_latch} <= ss_in[31:12];
+		end else if (!ss_freeze) begin
+			if (aud0)
+				freq_next <= freq_div + 1'd1;
+			if (aud1)
+				freq_latch <= ~freq_div2 ? 5'd0 : freq_next;
+			if (T1)
+				noise_next <= {~nor8, noise_latch[4:1]};
+			if (T2)
+				noise_latch <= noise_next;
 
-		if (aud0)
-			freq_next <= freq_div + 1'd1;
-		if (aud1)
-			freq_latch <= ~freq_div2 ? 5'd0 : freq_next;
-		if (T1)
-			noise_next <= {~nor8, noise_latch[4:1]};
-		if (T2)
-			noise_latch <= noise_next;
-
-		if (reset) begin
-			freq_next <= 0;
-			freq_latch <= 0;
-			noise_latch <= 0;
-			noise_next <= 0;
+			if (reset) begin
+				freq_next <= 0;
+				freq_latch <= 0;
+				noise_latch <= 0;
+				noise_next <= 0;
+			end
 		end
-
 	end
 
 	assign audio = ~pulse0_qn ? volume : 4'd0;
@@ -1563,7 +1915,13 @@ module video_stabilize
 	output          vsync,
 	output          vblank,
 	output          auto_pal,
-	output          f1           // Indicates Odd field of interlaced video
+	output          f1,          // Indicates Odd field of interlaced video
+	input  logic        ss_freeze,
+	input  logic        ss_wr_lo,
+	input  logic        ss_wr_hi,
+	input  logic [26:0] ss_in_lo,
+	input  logic [22:0] ss_in_hi,
+	output logic [49:0] ss_out
 );
 	localparam ntsc_vb_end = 9'd19; // 19
 	localparam pal_vb_end = 9'd23; // 23
@@ -1617,6 +1975,11 @@ module video_stabilize
 	wire [5:0] frame_score = v_count[0] ? {1'b0, score_raw[5:1]} : score_raw;
 
 	always_ff @(posedge clk) begin
+		if (ss_wr_lo) begin
+			{v_count, total_lines, vsync_line} <= ss_in_lo;
+		end else if (ss_wr_hi) begin
+			{vsync_count, dot_count, old_hblank, old_vsync, vsync_en, vsync_set, vblank_en, vsync_override, vsync_emulate} <= ss_in_hi;
+		end else if (!ss_freeze) begin
 		old_hblank <= hblank_in;
 		old_vsync <= vsync_in;
 		if (&v_count) begin // Something is whack, emulate a signal
@@ -1710,8 +2073,14 @@ module video_stabilize
 			vblank_en <= 1;
 			vsync_en <= 0;
 		end
+		end
 
 	end
+
+	assign ss_out = {
+		vsync_count, dot_count, old_hblank, old_vsync, vsync_en, vsync_set, vblank_en, vsync_override, vsync_emulate,
+		v_count, total_lines, vsync_line
+	};
 
 endmodule
 
@@ -1769,7 +2138,14 @@ module TIA
 	output          is_pal,
 	output          is_f1,
 	input           stabilize,
-	output  [3:0]   paddle_read // Helper to let us autodetect paddles
+	output  [3:0]   paddle_read, // Helper to let us autodetect paddles
+
+	// Savestate bus (SS_TIA_WREG_0..7 = 8..15, SS_TIA_INT_0..6 = 16..22)
+	input  logic        ss_freeze,
+	input  logic        ss_wr,
+	input  logic  [5:0] ss_index,
+	input  logic [63:0] ss_din,
+	output logic [63:0] ss_dout
 );
 
 logic [7:0] wreg[64]; // Write registers. Only 44 are used.
@@ -1799,6 +2175,57 @@ clock_t hclk;
 clock_t pclk;
 clock_t oclk;
 
+// Savestate decode & state wires
+wire ss_wr_wreg = ss_wr && (ss_index[5:3] == 3'b001); // 8..15
+wire ss_wr_i0   = ss_wr && (ss_index == 6'd16);
+wire ss_wr_i1   = ss_wr && (ss_index == 6'd17);
+wire ss_wr_i2   = ss_wr && (ss_index == 6'd18);
+wire ss_wr_i3   = ss_wr && (ss_index == 6'd19);
+wire ss_wr_i4   = ss_wr && (ss_index == 6'd20);
+wire ss_wr_i5   = ss_wr && (ss_index == 6'd21);
+wire ss_wr_i6   = ss_wr && (ss_index == 6'd22);
+
+logic [10:0] clkgen_ss;
+logic [30:0] hgen_ss;
+logic [17:0] hmove_ss;
+logic [14:0] pf_ss;
+logic [24:0] bal_ss;
+logic [26:0] mis0_ss, mis1_ss;
+logic [36:0] pl1_ss, pl2_ss;
+logic        prior_ss, in_sr_ss;
+logic [31:0] aud0_ss, aud1_ss;
+logic [49:0] stab_ss;
+logic  [1:0] hgap1_ss, hgap_ss, hblank_out_ss, blank_ss;
+
+wire [16:0] rreg_ss = {
+	rreg[CXM0P][7:6], rreg[CXM1P][7:6], rreg[CXP0FB][7:6],
+	rreg[CXP1FB][7:6], rreg[CXM0FB][7:6], rreg[CXM1FB][7:6],
+	rreg[CXBLPF][7], rreg[CXPPMM][7:6], rreg[INPT4][7], rreg[INPT5][7]
+};
+
+wire [5:0] ss_wbase = {ss_index[2:0], 3'b000};
+always_comb begin
+	if (ss_index[5:3] == 3'b001) begin
+		ss_dout = {
+			wreg[ss_wbase + 6'd7], wreg[ss_wbase + 6'd6],
+			wreg[ss_wbase + 6'd5], wreg[ss_wbase + 6'd4],
+			wreg[ss_wbase + 6'd3], wreg[ss_wbase + 6'd2],
+			wreg[ss_wbase + 6'd1], wreg[ss_wbase + 6'd0]
+		};
+	end else begin
+		case (ss_index)
+			6'd16:   ss_dout = {4'd0, rreg_ss, in_sr_ss, clkgen_ss, hgen_ss};
+			6'd17:   ss_dout = {1'b0, hblank_d, old_hblank, old_vsync, phi2_delay, prior_ss, hmove_ss, pf_ss, bal_ss};
+			6'd18:   ss_dout = {hmclr, cxclr, hgap1_ss, hgap_ss, hblank_out_ss, blank_ss, mis0_ss, mis1_ss};
+			6'd19:   ss_dout = {row, column, col, lum, pl1_ss};
+			6'd20:   ss_dout = {stab_ss[26:0], pl2_ss};
+			6'd21:   ss_dout = {aud1_ss, aud0_ss};
+			6'd22:   ss_dout = {41'd0, stab_ss[49:27]};
+			default: ss_dout = 64'd0;
+		endcase
+	end
+end
+
 assign phi0 = pclk.edge_p2;
 assign phi1 = pclk.edge_p1;
 assign cs = ~cs0_n && ~cs2_n;
@@ -1819,7 +2246,11 @@ f_cell hgap1_out
 	.s_n        (~hgap_o),
 	.r_n        (hgap_o),
 	.q          (hgap_1),
-	.q_n        ()
+	.q_n        (),
+	.ss_freeze  (ss_freeze),
+	.ss_wr      (ss_wr_i2),
+	.ss_in      (ss_din[61:60]),
+	.ss_out     (hgap1_ss)
 );
 
 f_cell hgap_out
@@ -1830,7 +2261,11 @@ f_cell hgap_out
 	.s_n        (~hgap_1),
 	.r_n        (hgap_1),
 	.q          (hgap),
-	.q_n        ()
+	.q_n        (),
+	.ss_freeze  (ss_freeze),
+	.ss_wr      (ss_wr_i2),
+	.ss_in      (ss_din[59:58]),
+	.ss_out     (hgap_ss)
 );
 
 f_cell hblank_out
@@ -1841,7 +2276,11 @@ f_cell hblank_out
 	.s_n        (~hblank_o),
 	.r_n        (hblank_o),
 	.q          (hblank),
-	.q_n        ()
+	.q_n        (),
+	.ss_freeze  (ss_freeze),
+	.ss_wr      (ss_wr_i2),
+	.ss_in      (ss_din[57:56]),
+	.ss_out     (hblank_out_ss)
 );
 
 f_cell blank_out
@@ -1852,7 +2291,11 @@ f_cell blank_out
 	.s_n        (~(~hblank_o && ~vblank_o)),
 	.r_n        ((~hblank_o && ~vblank_o)),
 	.q          (),
-	.q_n        (blank)
+	.q_n        (blank),
+	.ss_freeze  (ss_freeze),
+	.ss_wr      (ss_wr_i2),
+	.ss_in      (ss_din[55:54]),
+	.ss_out     (blank_ss)
 );
 
 video_stabilize stab
@@ -1868,65 +2311,93 @@ video_stabilize stab
 	.vsync      (vsync),
 	.vblank     (vblank),
 	.auto_pal   (is_pal),
-	.f1         (is_f1)
+	.f1         (is_f1),
+	.ss_freeze  (ss_freeze),
+	.ss_wr_lo   (ss_wr_i4),
+	.ss_wr_hi   (ss_wr_i6),
+	.ss_in_lo   (ss_din[63:37]),
+	.ss_in_hi   (ss_din[22:0]),
+	.ss_out     (stab_ss)
 );
 
 
 always_ff @(posedge clk) begin
-	old_hblank <= hblank_o;
-	old_vsync <= vsync_o;
-	hblank_d <= hblank_o;
-	if (oclk.edge_p1)
-		column <= column + 1'd1;
-	if (old_hblank && !hblank_o) begin
-		column <= 0;
-		row <= row + 1'd1;
+	if (ss_wr_i1) begin
+		{hblank_d, old_hblank, old_vsync} <= ss_din[62:60];
+	end else if (ss_wr_i3) begin
+		row    <= ss_din[63:54];
+		column <= ss_din[53:44];
+	end else if (!ss_freeze) begin
+		old_hblank <= hblank_o;
+		old_vsync <= vsync_o;
+		hblank_d <= hblank_o;
+		if (oclk.edge_p1)
+			column <= column + 1'd1;
+		if (old_hblank && !hblank_o) begin
+			column <= 0;
+			row <= row + 1'd1;
+		end
+		if (old_vsync && !vsync_o)
+			row <= 0;
 	end
-	if (old_vsync && !vsync_o)
-		row <= 0;
 end
 
 // Reads and writes
 // NOTE: A realistic attempt at bus stuffing might need the registers to be set in a combinational
 // way, but otherwise using the clock enable signal keeps the timings valid.
 always_ff @(posedge clk) begin
-	phi2_delay <= pclk.level_p2; // Phi2 analog delay
 	i_out <= {4{~wreg[VBLANK][7]}};
-	if (pclk.edge_p2 || pclk.level_p2) begin
-		if (cs && ~RW_n && addr <= 6'h2C) begin
-			wreg[addr] <= d_in;
+	if (ss_wr_wreg) begin
+		wreg[ss_wbase + 6'd0] <= ss_din[ 7: 0];
+		wreg[ss_wbase + 6'd1] <= ss_din[15: 8];
+		wreg[ss_wbase + 6'd2] <= ss_din[23:16];
+		wreg[ss_wbase + 6'd3] <= ss_din[31:24];
+		wreg[ss_wbase + 6'd4] <= ss_din[39:32];
+		wreg[ss_wbase + 6'd5] <= ss_din[47:40];
+		wreg[ss_wbase + 6'd6] <= ss_din[55:48];
+		wreg[ss_wbase + 6'd7] <= ss_din[63:56];
+	end else if (ss_wr_i1) begin
+		phi2_delay <= ss_din[59];
+	end else if (ss_wr_i2) begin
+		{hmclr, cxclr} <= ss_din[63:62];
+	end else if (!ss_freeze) begin
+		phi2_delay <= pclk.level_p2; // Phi2 analog delay
+		if (pclk.edge_p2 || pclk.level_p2) begin
+			if (cs && ~RW_n && addr <= 6'h2C) begin
+				wreg[addr] <= d_in;
 
-			if (addr == GRP0)
-				wreg[GRP1O] <= wreg[GRP1];
-			if (addr == GRP1) begin
-				wreg[GRP0O] <= wreg[GRP0];
-				wreg[ENBLO] <= wreg[ENABL];
+				if (addr == GRP0)
+					wreg[GRP1O] <= wreg[GRP1];
+				if (addr == GRP1) begin
+					wreg[GRP0O] <= wreg[GRP0];
+					wreg[ENBLO] <= wreg[ENABL];
+				end
 			end
 		end
-	end
 
-	// FIXME: Due to analog delays in the chip, it appears these signals need roughly a
-	// 50ish nanosecond delay. This may need adaptation if you use a different speed clock.
-	{hmclr, cxclr} <= '0;
-	if (~RW_n && phi2_delay && cs) begin
-		case(addr)
-			HMCLR: hmclr <= 1;
-			CXCLR: cxclr <= 1;
-			default: ;
-		endcase
-	end
+		// FIXME: Due to analog delays in the chip, it appears these signals need roughly a
+		// 50ish nanosecond delay. This may need adaptation if you use a different speed clock.
+		{hmclr, cxclr} <= '0;
+		if (~RW_n && phi2_delay && cs) begin
+			case(addr)
+				HMCLR: hmclr <= 1;
+				CXCLR: cxclr <= 1;
+				default: ;
+			endcase
+		end
 
-	if (hmclr) begin
-		wreg[HMP0] <= 0;
-		wreg[HMP1] <= 0;
-		wreg[HMM0] <= 0;
-		wreg[HMM1] <= 0;
-		wreg[HMBL] <= 0;
-	end
+		if (hmclr) begin
+			wreg[HMP0] <= 0;
+			wreg[HMP1] <= 0;
+			wreg[HMM0] <= 0;
+			wreg[HMM1] <= 0;
+			wreg[HMBL] <= 0;
+		end
 
-	if (rst) begin
-		wreg <= '{64{8'h00}};
-		wreg[VBLANK][1] <= 1;
+		if (rst) begin
+			wreg <= '{64{8'h00}};
+			wreg[VBLANK][1] <= 1;
+		end
 	end
 end
 
@@ -1962,7 +2433,7 @@ end
 // "Strobe" registers have an immediate effect
 always_comb begin
 	{wsync,rsync,resp0,resp1,resm0,resm1,resbl,hmove} = '0;
-	if (~RW_n && pclk.level_p2 && cs) begin
+	if (~ss_freeze && ~RW_n && pclk.level_p2 && cs) begin
 		case(addr)
 			WSYNC: wsync = 1;
 			RSYNC: rsync = 1;
@@ -1976,7 +2447,7 @@ always_comb begin
 		endcase
 	end
 	paddle_read = '0;
-	if (RW_n && pclk.level_p2 && cs) begin
+	if (~ss_freeze && RW_n && pclk.level_p2 && cs) begin
 		paddle_read[0] = (addr[3:0] == INPT0);
 		paddle_read[1] = (addr[3:0] == INPT1);
 		paddle_read[2] = (addr[3:0] == INPT2);
@@ -2001,7 +2472,11 @@ clockgen clockgen
 	.oclk       (oclk),
 	.phi0_ll    (),  // reference divider, tied off - see clockgen
 	.pclk_gen_edge_p1 (phi1_gen),
-	.pclk_gen_edge_p2 (phi0_gen)
+	.pclk_gen_edge_p2 (phi0_gen),
+	.ss_freeze  (ss_freeze),
+	.ss_wr      (ss_wr_i0),
+	.ss_in      (ss_din[41:31]),
+	.ss_out     (clkgen_ss)
 );
 
 horiz_gen h_gen
@@ -2021,7 +2496,11 @@ horiz_gen h_gen
 	.aud1       (aclk1),
 	.shb        (shb),
 	.rhb        (rhb),
-	.CB         ()   // colour burst gate, unused outside horiz_gen
+	.CB         (),  // colour burst gate, unused outside horiz_gen
+	.ss_freeze  (ss_freeze),
+	.ss_wr      (ss_wr_i0),
+	.ss_in      (ss_din[30:0]),
+	.ss_out     (hgen_ss)
 );
 
 playfield playfield
@@ -2034,7 +2513,11 @@ playfield playfield
 	.reflect    (wreg[CTRLPF][0]),
 	.cnt        (cnt),
 	.pfc        ({wreg[PF2], wreg[PF1], wreg[PF0][7:4]}),
-	.pf         (pf)
+	.pf         (pf),
+	.ss_freeze  (ss_freeze),
+	.ss_wr      (ss_wr_i1),
+	.ss_in      (ss_din[39:25]),
+	.ss_out     (pf_ss)
 );
 
 hmove_gen hmv
@@ -2056,7 +2539,11 @@ hmove_gen hmv
 	.p1_mclk    (p1ec),
 	.m0_mclk    (m0ec),
 	.m1_mclk    (m1ec),
-	.bl_mclk    (blec)
+	.bl_mclk    (blec),
+	.ss_freeze  (ss_freeze),
+	.ss_wr      (ss_wr_i1),
+	.ss_in      (ss_din[57:40]),
+	.ss_out     (hmove_ss)
 );
 
 player pl1 (
@@ -2073,7 +2560,11 @@ player pl1 (
 	.grpnew     (wreg[GRP0]),
 	.grpold     (wreg[GRP0O]),
 	.msrst      (msrst0),
-	.p          (p0)
+	.p          (p0),
+	.ss_freeze  (ss_freeze),
+	.ss_wr      (ss_wr_i3),
+	.ss_in      (ss_din[36:0]),
+	.ss_out     (pl1_ss)
 );
 
 player pl2 (
@@ -2090,7 +2581,11 @@ player pl2 (
 	.grpnew     (wreg[GRP1]),
 	.grpold     (wreg[GRP1O]),
 	.msrst      (msrst1),
-	.p          (p1)
+	.p          (p1),
+	.ss_freeze  (ss_freeze),
+	.ss_wr      (ss_wr_i4),
+	.ss_in      (ss_din[36:0]),
+	.ss_out     (pl2_ss)
 );
 
 missile mis0 (
@@ -2102,7 +2597,11 @@ missile mis0 (
 	.mre        (resm0 || (wreg[RESMP0][1] && msrst0)),
 	.men        (wreg[ENAM0][1] && ~wreg[RESMP0][1]),
 	.nusiz      (wreg[NUSIZ0][5:0]),
-	.m          (m0)
+	.m          (m0),
+	.ss_freeze  (ss_freeze),
+	.ss_wr      (ss_wr_i2),
+	.ss_in      (ss_din[53:27]),
+	.ss_out     (mis0_ss)
 );
 
 missile mis1 (
@@ -2114,7 +2613,11 @@ missile mis1 (
 	.mre        (resm1 || (wreg[RESMP1][1] && msrst1)),
 	.men        (wreg[ENAM1][1] && ~wreg[RESMP1][1]),
 	.nusiz      (wreg[NUSIZ1][5:0]),
-	.m          (m1)
+	.m          (m1),
+	.ss_freeze  (ss_freeze),
+	.ss_wr      (ss_wr_i2),
+	.ss_in      (ss_din[26:0]),
+	.ss_out     (mis1_ss)
 );
 
 ball bal (
@@ -2128,7 +2631,11 @@ ball bal (
 	.blen_o     (wreg[ENBLO][1]),
 	.blvd       (wreg[VDELBL][0]),
 	.blsiz      (wreg[CTRLPF][5:4]),
-	.bl         (bl)
+	.bl         (bl),
+	.ss_freeze  (ss_freeze),
+	.ss_wr      (ss_wr_i1),
+	.ss_in      (ss_din[24:0]),
+	.ss_out     (bal_ss)
 );
 
 priority_encoder prior
@@ -2144,7 +2651,11 @@ priority_encoder prior
 	.blank      (blank),
 	.pfp        (wreg[CTRLPF][2]),
 	.score      (wreg[CTRLPF][1]),
-	.col_select (color_select)
+	.col_select (color_select),
+	.ss_freeze  (ss_freeze),
+	.ss_wr      (ss_wr_i1),
+	.ss_in      (ss_din[58]),
+	.ss_out     (prior_ss)
 );
 
 audio_channel audio0
@@ -2156,7 +2667,11 @@ audio_channel audio0
 	.volume     (wreg[AUDV0][3:0]),
 	.freq       (wreg[AUDF0][4:0]),
 	.audc       (wreg[AUDC0][3:0]),
-	.audio      (aud0)
+	.audio      (aud0),
+	.ss_freeze  (ss_freeze),
+	.ss_wr      (ss_wr_i5),
+	.ss_in      (ss_din[31:0]),
+	.ss_out     (aud0_ss)
 );
 
 audio_channel audio1
@@ -2168,21 +2683,29 @@ audio_channel audio1
 	.volume     (wreg[AUDV1][3:0]),
 	.freq       (wreg[AUDF1][4:0]),
 	.audc       (wreg[AUDC1][3:0]),
-	.audio      (aud1)
+	.audio      (aud1),
+	.ss_freeze  (ss_freeze),
+	.ss_wr      (ss_wr_i5),
+	.ss_in      (ss_din[63:32]),
+	.ss_out     (aud1_ss)
 );
 
 // Select the correct output register
-always_ff @(posedge clk) if (oclk.edge_p1) begin
-	if ((hblank || vblank_o))
-		{col, lum} <= decomb ? wreg[COLUBK][7:1] : 7'h0; // Blank non-visible areas
-	else begin
-		case (color_select)
-			4'b0001: {col, lum} <= wreg[COLUP0][7:1];
-			4'b0010: {col, lum} <= wreg[COLUP1][7:1];
-			4'b0100: {col, lum} <= wreg[COLUPF][7:1];
-			4'b1000: {col, lum} <= wreg[COLUBK][7:1];
-			default: {col, lum} <= 7'd0;
-		endcase
+always_ff @(posedge clk) begin
+	if (ss_wr_i3) begin
+		{col, lum} <= ss_din[43:37];
+	end else if (!ss_freeze && oclk.edge_p1) begin
+		if ((hblank || vblank_o))
+			{col, lum} <= decomb ? wreg[COLUBK][7:1] : 7'h0; // Blank non-visible areas
+		else begin
+			case (color_select)
+				4'b0001: {col, lum} <= wreg[COLUP0][7:1];
+				4'b0010: {col, lum} <= wreg[COLUP1][7:1];
+				4'b0100: {col, lum} <= wreg[COLUPF][7:1];
+				4'b1000: {col, lum} <= wreg[COLUBK][7:1];
+				default: {col, lum} <= 7'd0;
+			endcase
+		end
 	end
 end
 
@@ -2196,48 +2719,58 @@ sr_latch in_sr
 	.r          (shb),
 	.s          (wsync),
 	.q          (rdy_q),
-	.q_n        ()
+	.q_n        (),
+	.ss_freeze  (ss_freeze),
+	.ss_wr      (ss_wr_i0),
+	.ss_in      (ss_din[42]),
+	.ss_out     (in_sr_ss)
 );
 
 // Calculate the collisions
 
 always_ff @(posedge clk) begin : read_reg_block
-	if (cxclr) begin
+	if (ss_wr_i0) begin
 		{rreg[CXM0P][7:6], rreg[CXM1P][7:6], rreg[CXP0FB][7:6],
-			rreg[CXP1FB][7:6], rreg[CXM0FB][7:6], rreg[CXM1FB][7:6],
-			rreg[CXBLPF][7:6], rreg[CXPPMM][7:6]} <= '0;
-	end else if (oclk.level_p2 && ~vblank_o) begin
-		rreg[CXM0P][7:6]  <= (rreg[CXM0P][7:6]  | {(m0 && p1), (m0 && p0)});
-		rreg[CXM1P][7:6]  <= (rreg[CXM1P][7:6]  | {(m1 && p0), (m1 && p1)});
-		rreg[CXP0FB][7:6] <= (rreg[CXP0FB][7:6] | {(p0 && pf), (p0 && bl)});
-		rreg[CXP1FB][7:6] <= (rreg[CXP1FB][7:6] | {(p1 && pf), (p1 && bl)});
-		rreg[CXM0FB][7:6] <= (rreg[CXM0FB][7:6] | {(m0 && pf), (m0 && bl)});
-		rreg[CXM1FB][7:6] <= (rreg[CXM1FB][7:6] | {(m1 && pf), (m1 && bl)});
-		rreg[CXBLPF][7:6] <= (rreg[CXBLPF][7:6] | {(bl && pf), 1'b0});
-		rreg[CXPPMM][7:6] <= (rreg[CXPPMM][7:6] | {(p0 && p1), (m0 && m1)});
-	end
-
-	for (logic [2:0] x = 0; x < 4; x = x + 1'd1) begin
-		rreg[{2'b10, x[1:0]}][7] <= wreg[VBLANK][7] ? 1'b0 : i[x[1:0]];
-	end
-
-	if (~wreg[VBLANK][6]) begin
-		{rreg[INPT4][7], rreg[INPT5][7]} <= '1;
-	end else begin
-		if (~i4)
-			rreg[INPT4][7] <= 0;
-		if (~i5)
-			rreg[INPT5][7] <= 0;
-	end
-
-	if (pclk.edge_p2 && cs && ~RW_n) begin
-		if (addr == VBLANK && d_in[6]) begin
-			{rreg[INPT4][7], rreg[INPT5][7]} <= '1;
+		 rreg[CXP1FB][7:6], rreg[CXM0FB][7:6], rreg[CXM1FB][7:6],
+		 rreg[CXBLPF][7], rreg[CXPPMM][7:6], rreg[INPT4][7], rreg[INPT5][7]} <= ss_din[59:43];
+	end else if (!ss_freeze) begin
+		if (cxclr) begin
+			{rreg[CXM0P][7:6], rreg[CXM1P][7:6], rreg[CXP0FB][7:6],
+				rreg[CXP1FB][7:6], rreg[CXM0FB][7:6], rreg[CXM1FB][7:6],
+				rreg[CXBLPF][7:6], rreg[CXPPMM][7:6]} <= '0;
+		end else if (oclk.level_p2 && ~vblank_o) begin
+			rreg[CXM0P][7:6]  <= (rreg[CXM0P][7:6]  | {(m0 && p1), (m0 && p0)});
+			rreg[CXM1P][7:6]  <= (rreg[CXM1P][7:6]  | {(m1 && p0), (m1 && p1)});
+			rreg[CXP0FB][7:6] <= (rreg[CXP0FB][7:6] | {(p0 && pf), (p0 && bl)});
+			rreg[CXP1FB][7:6] <= (rreg[CXP1FB][7:6] | {(p1 && pf), (p1 && bl)});
+			rreg[CXM0FB][7:6] <= (rreg[CXM0FB][7:6] | {(m0 && pf), (m0 && bl)});
+			rreg[CXM1FB][7:6] <= (rreg[CXM1FB][7:6] | {(m1 && pf), (m1 && bl)});
+			rreg[CXBLPF][7:6] <= (rreg[CXBLPF][7:6] | {(bl && pf), 1'b0});
+			rreg[CXPPMM][7:6] <= (rreg[CXPPMM][7:6] | {(p0 && p1), (m0 && m1)});
 		end
-	end
 
-	if (rst) begin
-		rreg <= '{16{8'h00}};
+		for (logic [2:0] x = 0; x < 4; x = x + 1'd1) begin
+			rreg[{2'b10, x[1:0]}][7] <= wreg[VBLANK][7] ? 1'b0 : i[x[1:0]];
+		end
+
+		if (~wreg[VBLANK][6]) begin
+			{rreg[INPT4][7], rreg[INPT5][7]} <= '1;
+		end else begin
+			if (~i4)
+				rreg[INPT4][7] <= 0;
+			if (~i5)
+				rreg[INPT5][7] <= 0;
+		end
+
+		if (pclk.edge_p2 && cs && ~RW_n) begin
+			if (addr == VBLANK && d_in[6]) begin
+				{rreg[INPT4][7], rreg[INPT5][7]} <= '1;
+			end
+		end
+
+		if (rst) begin
+			rreg <= '{16{8'h00}};
+		end
 	end
 end
 
