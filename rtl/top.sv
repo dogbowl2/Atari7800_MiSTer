@@ -257,6 +257,10 @@ module Atari7800 #(
 	assign ss_dout_top = (ss_bus_index == 6'd0) ?
 		{11'd0, maria_clk_ss_out, phase_ss_out, ctrl_ss_out, tia_RDY_seen_high, last_address, open_bus} : 64'd0;
 
+	wire tia_clock_after_reset = cpu_driver && bypass_bios && tia_mode;
+	wire effective_reset = reset | reset_hold;
+	logic tia_vblank, tia_vsync, tia_hblank, tia_blank_n;
+
 	// Savestates enabled in 2600 mode when not in reset/loading and mapper is supported
 	assign ss_allow = tia_en && cart26_ss_supported && !effective_reset && !loading && (ctrl_writes == 2'd2);
 
@@ -279,8 +283,6 @@ module Atari7800 #(
 		end
 	end
 
-	wire tia_clock_after_reset = cpu_driver && bypass_bios && tia_mode;
-	wire effective_reset = reset | reset_hold;
 	// SALLY must receive real clock enables to recognize reset. MARIA remains
 	// the source throughout the shared held reset; the optional TIA source is a
 	// phase-safe handoff after every chip has left reset together.
@@ -524,7 +526,6 @@ module Atari7800 #(
 		.ss_clk_out     (maria_clk_ss_out)
 	);
 
-	logic tia_vblank, tia_vsync, tia_hblank, tia_blank_n;
 	logic [3:0] tia_chroma;
 	logic [2:0] tia_luma;
 	logic tia_pix_ce;
@@ -954,6 +955,38 @@ module Atari7800 #(
 		.ch3_timeout      (ss_ddr_timeout)
 	);
 
+`ifndef EXTERNAL_CARTRAM
+	logic [7:0] cartram_data_tdp;
+	logic [31:0] cartram_word_data_tdp;
+	// The 7800 path shares this RAM, so it stays in the core. cart2600 already
+	// arbitrated its writeback against the ARM, and hands over one port.
+	cart_ram_tdp cart_ram
+	(
+		.clk_sys,
+		.mapper_en    (ss_paused ? ss_cram_en    : (mapper_init_busy ? (cartram_wr || cartram_rd) : !pause)),
+		.mapper_write (ss_paused ? ss_cram_wr    : cartram_wr),
+		.mapper_addr  (ss_paused ? ss_cram_addr  : cartram_addr[16:0]),
+		.mapper_wdata (ss_paused ? ss_cram_wdata : cartram_wrdata),
+		.mapper_rdata (cartram_data_tdp),
+		.clk_arm,
+		.arm_en       (arm_ram_en),
+		.arm_write    (arm_ram_write),
+		.arm_addr     (arm_ram_addr),
+		.arm_wdata    (arm_ram_wdata),
+		.arm_wstrb    (arm_ram_wstrb),
+		.arm_rdata    (arm_ram_rdata),
+		.arm_accepted (arm_ram_accepted),
+		.mapper_word_rdata(cartram_word_data_tdp)
+	);
+	assign cartram_data_bram = pause_eff ? 8'hFF : cartram_data_tdp;
+`else
+	wire [7:0] cartram_data_tdp = cartram_data;
+	assign cartram_data_bram = cartram_data;
+	assign arm_ram_rdata = 32'b0;
+	assign arm_ram_accepted = 1'b0;
+	assign cartram_word_data_tdp = 32'b0;
+`endif
+
 	savestates_2600 savestates_2600_inst (
 		.clk_sys          (clk_sys),
 		.reset            (effective_reset),
@@ -1000,38 +1033,6 @@ module Atari7800 #(
 		.ddr_rvalid       (ss_ddr_rvalid),
 		.ddr_timeout      (ss_ddr_timeout)
 	);
-
-`ifndef EXTERNAL_CARTRAM
-	logic [7:0] cartram_data_tdp;
-	logic [31:0] cartram_word_data_tdp;
-	// The 7800 path shares this RAM, so it stays in the core. cart2600 already
-	// arbitrated its writeback against the ARM, and hands over one port.
-	cart_ram_tdp cart_ram
-	(
-		.clk_sys,
-		.mapper_en    (ss_paused ? ss_cram_en    : (mapper_init_busy ? (cartram_wr || cartram_rd) : !pause)),
-		.mapper_write (ss_paused ? ss_cram_wr    : cartram_wr),
-		.mapper_addr  (ss_paused ? ss_cram_addr  : cartram_addr[16:0]),
-		.mapper_wdata (ss_paused ? ss_cram_wdata : cartram_wrdata),
-		.mapper_rdata (cartram_data_tdp),
-		.clk_arm,
-		.arm_en       (arm_ram_en),
-		.arm_write    (arm_ram_write),
-		.arm_addr     (arm_ram_addr),
-		.arm_wdata    (arm_ram_wdata),
-		.arm_wstrb    (arm_ram_wstrb),
-		.arm_rdata    (arm_ram_rdata),
-		.arm_accepted (arm_ram_accepted),
-		.mapper_word_rdata(cartram_word_data_tdp)
-	);
-	assign cartram_data_bram = pause_eff ? 8'hFF : cartram_data_tdp;
-`else
-	wire [7:0] cartram_data_tdp = cartram_data;
-	assign cartram_data_bram = cartram_data;
-	assign arm_ram_rdata = 32'b0;
-	assign arm_ram_accepted = 1'b0;
-	assign cartram_word_data_tdp = 32'b0;
-`endif
 
 	// ---- ARM profile mux ----------------------------------------------------
 	// Decision 0040: one CPU, two exclusive clients. A Souper cartridge takes

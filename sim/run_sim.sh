@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
+trap 'rm -rf sim/obj_dir' EXIT
 
+verilator --version
 echo "=== Building Verilator 2600 Savestate Testbench ==="
 verilator --cc --exe --build -j 0 \
   --top-module Atari7800 \
@@ -70,6 +72,7 @@ verilator --cc --exe --build -j 0 \
   rtl/composite_out.sv \
   rtl/cart_ram_tdp.sv \
   rtl/cdf_fastjump_table.sv \
+  rtl/arm7tdmi/arm7tdmi_pkg.sv \
   rtl/arm_mapper_memory.sv \
   rtl/arm_mapper_controller.sv \
   rtl/arm_mapper_subsystem.sv \
@@ -101,4 +104,3 @@ verilator --cc --exe --build -j 0 \
 
 echo "=== Running Verilator 2600 Savestate Testbench ==="
 ./sim/obj_dir/VAtari7800
-rm -rf sim/obj_dir

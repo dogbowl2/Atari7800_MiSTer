@@ -74,13 +74,16 @@ static std::vector<uint8_t> build_f8_sc_rom() {
 		0x4C, 0x40, 0xF2        // JMP $F240
 	});
 
-	// Main loop at Bank 1 $1240
+	// Main loop at Bank 1 $1240 (43 bytes: $1240..$126A)
 	emit(1, 0x0240, {
 		0x85, 0x02,             // STA WSYNC
 		0x85, 0x2A,             // STA HMOVE
 		0xE6, 0x80,             // INC $80 (RIOT RAM)
 		0xA5, 0x80,             // LDA $80
 		0x85, 0x09,             // STA COLUBK
+		0x29, 0x10,             // AND #$10
+		0x4A, 0x4A, 0x4A,       // LSR A x3 -> bit 1 (VBLANK) toggles every 16 lines
+		0x85, 0x01,             // STA VBLANK
 		0xAD, 0x80, 0x10,       // LDA $1080 (SuperChip RAM read)
 		0x18,                   // CLC
 		0x69, 0x03,             // ADC #$03
@@ -89,24 +92,24 @@ static std::vector<uint8_t> build_f8_sc_rom() {
 		0xAD, 0x84, 0x02,       // LDA INTIM ($0284)
 		0x85, 0x0E,             // STA PF1
 		0x29, 0x04,             // AND #$04
-		0xF0, 0x03,             // BEQ +3 (skip JMP $F260)
-		0x4C, 0x60, 0xF2,       // JMP $F260 (trampoline to Bank 0)
+		0xF0, 0x03,             // BEQ +3 (skip JMP $F280)
+		0x4C, 0x80, 0xF2,       // JMP $F280 (trampoline to Bank 0)
 		0x4C, 0x40, 0xF2        // JMP $F240
 	});
 
-	// Bank 1 trampoline at $1260 -> switch to Bank 0
-	emit(1, 0x0260, {
-		0xAD, 0xF8, 0x1F        // LDA $1FF8 -> enters Bank 0 at $1263
+	// Bank 1 trampoline at $1280 -> switch to Bank 0
+	emit(1, 0x0280, {
+		0xAD, 0xF8, 0x1F        // LDA $1FF8 -> enters Bank 0 at $1283
 	});
-	// Bank 0 code at $1263 -> mutate PF2 and switch back to Bank 1
-	emit(0, 0x0263, {
+	// Bank 0 code at $1283 (9 bytes: $1283..$128B) -> mutate PF2 and switch back to Bank 1
+	emit(0, 0x0283, {
 		0xA5, 0x80,             // LDA $80
 		0x49, 0xFF,             // EOR #$FF
 		0x85, 0x0F,             // STA PF2
-		0xAD, 0xF9, 0x1F        // LDA $1FF9 -> returns to Bank 1 at $126B
+		0xAD, 0xF9, 0x1F        // LDA $1FF9 -> returns to Bank 1 at $128C
 	});
-	// Bank 1 return at $126B -> loop back to $1240
-	emit(1, 0x026B, {
+	// Bank 1 return at $128C -> loop back to $1240
+	emit(1, 0x028C, {
 		0x4C, 0x40, 0xF2        // JMP $F240
 	});
 

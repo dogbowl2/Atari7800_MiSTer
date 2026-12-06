@@ -387,7 +387,8 @@ module mapper_P2
 	logic [15:0] music_clock;
 	logic [18:0] rom_a_next;
 
-	wire [7:0] amplitude_lut[8] = '{8'h00, 8'h04, 8'h05, 8'h09, 8'h06, 8'h0A, 8'h0B, 8'h0F};
+	wire [7:0] amplitude_lut[8];
+	assign amplitude_lut = '{8'h00, 8'h04, 8'h05, 8'h09, 8'h06, 8'h0A, 8'h0B, 8'h0F};
 	wire [7:0] rom_do_i = ~|dpc_addr ? (~music_en ? rand_val : amplitude_lut[music_amp_index]) :
 		((dpc_addr == 3'd7 || dpc_addr == 3'd2) ? flags[index] : 8'd0);
 

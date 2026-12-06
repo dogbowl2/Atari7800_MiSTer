@@ -99,7 +99,8 @@ spram #(.addr_width(16), .mem_name("FBLN")) ram0
 // PAL 2600 $Ex = PAL 7800 $0x
 // PAL 2600 $Fx = PAL 7800 $0x
 
-wire [3:0] pal_2600_chroma[16] = '{
+wire [3:0] pal_2600_chroma[16];
+assign pal_2600_chroma = '{
 	4'h0, 4'h0, 4'h2, 4'hD,
 	4'h3, 4'hc, 4'h4, 4'hb,
 	4'h5, 4'ha, 4'h6, 4'h9,

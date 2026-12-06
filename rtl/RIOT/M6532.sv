@@ -80,7 +80,8 @@ reg        ram_read_r;
 // The 7800 BIOS leaves this loader in RIOT RAM before it starts a cart, so
 // bypassing the BIOS has to put it there. Byte 8 and the last two bytes are
 // deliberate Decathlon workarounds.
-wire [7:0] init_image [128] = '{
+wire [7:0] init_image [128];
+assign init_image = '{
 	8'hA9, 8'h00, 8'hAA, 8'h85, 8'h01, 8'h95, 8'h03, 8'hE8, 8'h00, 8'h2A, 8'hD0, 8'hF9, 8'h85, 8'h02, 8'hA9, 8'h04,
 	8'hEA, 8'h30, 8'h23, 8'hA2, 8'h04, 8'hCA, 8'h10, 8'hFD, 8'h9A, 8'h8D, 8'h10, 8'h01, 8'h20, 8'hCB, 8'h04, 8'h20,
 	8'hCB, 8'h04, 8'h85, 8'h11, 8'h85, 8'h1B, 8'h85, 8'h1C, 8'h85, 8'h0F, 8'hEA, 8'h85, 8'h02, 8'hA9, 8'h00, 8'hEA,

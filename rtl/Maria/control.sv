@@ -110,7 +110,8 @@ module control (
 	// each get their own phase 1.
 	logic [7:0] ctrl_1;
 	logic old_phase;
-	wire [4:0] color_ram_index [32] = '{5'd0,
+	wire [4:0] color_ram_index [32];
+	assign color_ram_index = '{5'd0,
 			5'd1,  5'd2,  5'd3,  5'd0, 5'd4,  5'd5,  5'd6,  5'd0,
 			5'd7,  5'd8,  5'd9,  5'd0, 5'd10, 5'd11, 5'd12, 5'd0,
 			5'd13, 5'd14, 5'd15, 5'd0, 5'd16, 5'd17, 5'd18, 5'd0,

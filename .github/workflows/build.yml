@@ -26,9 +26,12 @@ jobs:
 
       - name: Run Verilator 2600 Savestate Simulation Testbench
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq verilator build-essential
-          bash sim/run_sim.sh
+          docker run --rm \
+            --entrypoint /bin/bash \
+            -v "${{ github.workspace }}:/work" \
+            -w /work \
+            verilator/verilator:latest \
+            -c "sed -i 's/\r$//' sim/run_sim.sh && bash sim/run_sim.sh"
 
       - name: Compile Atari7800.qpf with Quartus Prime Lite 17.0.2
         run: |
